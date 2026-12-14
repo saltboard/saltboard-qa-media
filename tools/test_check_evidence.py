@@ -17,6 +17,7 @@ import threading
 import unittest
 import zipfile
 import zlib
+from typing import ClassVar
 from unittest import mock
 
 import check_evidence as ce
@@ -192,9 +193,49 @@ class PngTest(unittest.TestCase):
         broken = broken[:start - 8] + chunk(b"IDAT", body) + broken[start + length + 4:]
         self.assertIn("does not decompress", ce.check_png(broken)[0])
 
+    def test_zlib_stream(self):
+        raw = b"\0" + bytes(6) + b"\0" + bytes(6)
+
+        def with_idat(body: bytes) -> bytes:
+            good = png()
+            start = good.index(b"IDAT") - 4
+            return good[:start] + chunk(b"IDAT", body) + chunk(b"IEND", b"")
+
+        self.assertEqual(ce.check_png(with_idat(zlib.compress(raw))), [])
+        # Data after the end of the zlib stream.
+        self.assertIn("does not match the size", ce.check_png(with_idat(zlib.compress(raw) + b"\0\0"))[0])
+        # A stream that holds the pixels but never ends.
+        compressor = zlib.compressobj()
+        unfinished = compressor.compress(raw) + compressor.flush(zlib.Z_SYNC_FLUSH)
+        self.assertIn("does not match the size", ce.check_png(with_idat(unfinished))[0])
+
+    def test_ihdr_length(self):
+        good = png()
+        header = good[16:29]
+        self.assertIn("IHDR has the wrong length",
+                      ce.check_png(ce.PNG_SIGNATURE + chunk(b"IHDR", header + b"\0") + good[33:])[0])
+
     def test_decompression_is_bounded(self):
-        # 1x1 px that inflates to 50 MB: refused after expected + 1 bytes.
-        self.assertIn("does not match the size", ce.check_png(png(width=1, height=1, raw=bytes(50_000_000)))[0])
+        # 1x1 px that inflates to 50 MB: refused after expected + 1 bytes, which are all that is inflated.
+        sizes = []
+        real = zlib.decompressobj
+
+        class Spy:
+            def __init__(self):
+                self.inner = real()
+
+            def decompress(self, data, max_length=0):
+                out = self.inner.decompress(data, max_length)
+                sizes.append(len(out))
+                return out
+
+            def __getattr__(self, name):
+                return getattr(self.inner, name)
+
+        with mock.patch.object(ce.zlib, "decompressobj", Spy):
+            problems = ce.check_png(png(width=1, height=1, raw=bytes(50_000_000)))
+        self.assertIn("does not match the size", problems[0])
+        self.assertEqual(sizes, [5])
 
 
 class NameTest(unittest.TestCase):
@@ -244,7 +285,7 @@ class NameTest(unittest.TestCase):
 
 class ReadmeTest(unittest.TestCase):
     sub = ce.Subfolder(TOP, SUB, 182, "pr", RUN_ID, "5b7a7c0")
-    table = {IMAGE_NAMES[0]: "a" * 64}
+    table: ClassVar[dict[str, str]] = {IMAGE_NAMES[0]: "a" * 64}
 
     def problems(self, data: bytes) -> str:
         return "\n".join(ce.check_readme(data, self.sub, SOURCE, MEDIA)[1])
@@ -263,7 +304,10 @@ class ReadmeTest(unittest.TestCase):
         second = f"https://github.com/{SOURCE}/commit/{'b' * 40}"
         self.assertIn("exactly one commit", self.problems(readme(self.table, extra=second)))
         self.assertIn("does not link the run", self.problems(readme(self.table, run_id="49100000002")))
-        for outside in ("![x](https://tracker.example/p.png)", "https://github.com/example/app-other/x"):
+        for outside in ("![x](https://tracker.example/p.png)", "https://github.com/example/app-other/x",
+                        "![x](HTTPS://tracker.example/p.png)", "<img src=//tracker.example/p.png>",
+                        "see www.tracker.example", "ftp://tracker.example/x",
+                        "HTTPS://GITHUB.COM/example/app/pull/182"):
             self.assertIn("links outside", self.problems(readme(self.table, extra=outside)))
 
     def test_text(self):
@@ -340,7 +384,7 @@ class EvidenceTest(unittest.TestCase):
         files[0] = added(files[0].path, png(), size=ce.MAX_FILE_BYTES + 1)
         self.assertIn("at most 2097152 per file", errors(run(files)))
         names = [f"today_typical-day_loaded_en_fs{85 + i}_360x800_dark.png" for i in range(51)]
-        self.assertIn("51 images; at most 50 per run", errors(run(evidence(names=names))))
+        self.assertIn(f'"{TOP}/{SUB}" has 51 images; at most 50 per run', errors(run(evidence(names=names))))
         files = []
         for i in range(11):
             sub = f"2026-12-13_{49100000010 + i}_5b7a7c0_today"
@@ -421,6 +465,24 @@ class EvidenceTest(unittest.TestCase):
             link.mkdir()
             (link / IMAGE_NAMES[0]).symlink_to(directory / IMAGE_NAMES[0])
             self.assertIn("not a regular file", errors(run(files, artifacts={RUN_ID: link})))
+            twice = pathlib.Path(tmp, "twice.zip")
+            with zipfile.ZipFile(twice, "w") as z, self.assertWarns(UserWarning):
+                z.writestr(IMAGE_NAMES[0], images[IMAGE_NAMES[0]])
+                z.writestr(IMAGE_NAMES[0], images[IMAGE_NAMES[0]])
+            self.assertIn("appears twice", errors(run(files, artifacts={RUN_ID: twice})))
+            crowded = pathlib.Path(tmp, "crowded.zip")
+            with zipfile.ZipFile(crowded, "w") as z:
+                for i in range(ce.MAX_ARTIFACT_FILES + 1):
+                    z.writestr(f"{i}.png", b"")
+            self.assertIn("more than 200 files", errors(run(files, artifacts={RUN_ID: crowded})))
+            corrupt = pathlib.Path(tmp, "corrupt.zip")
+            with zipfile.ZipFile(corrupt, "w") as z:
+                z.writestr(IMAGE_NAMES[0], images[IMAGE_NAMES[0]])
+            data = bytearray(corrupt.read_bytes())
+            start = data.index(b"\x89PNG")
+            data[start + 20] ^= 1
+            corrupt.write_bytes(bytes(data))
+            self.assertIn("cannot be read", errors(run(files, artifacts={RUN_ID: corrupt})))
             missing = pathlib.Path(tmp, "x")
             self.assertIn("neither a directory nor a zip", errors(run(files, artifacts={RUN_ID: missing})))
 
@@ -505,7 +567,7 @@ class PullRequestTest(unittest.TestCase):
         self.assertIn("changed in place", errors(self.check([self.change("T", f"000180-pr/{SUB}/{IMAGE_NAMES[0]}")])))
 
     def test_revisions_are_full_shas(self):
-        with self.assertRaises(ce.CheckError):
+        with self.assertRaisesRegex(ce.CheckError, "not a full commit SHA"):
             ce.check_pull_request(pathlib.Path("."), "main", "b" * 40, FakeGitHub(), SOURCE, MEDIA)
 
 
@@ -540,7 +602,7 @@ class DirectoryTest(unittest.TestCase):
 
 class PullInfoTest(unittest.TestCase):
     head = "c" * 40
-    pull = {"number": 7, "title": "test(evidence): today (example/app#182)", "state": "open",
+    pull: ClassVar[dict] = {"number": 7, "title": "test(evidence): today (example/app#182)", "state": "open",
             "base": {"sha": "d" * 40, "ref": "main", "repo": {"full_name": MEDIA}}, "head": {"sha": head}}
 
     def info(self, event_name, event, github=None, run_sha=head):
@@ -573,7 +635,7 @@ class PullInfoTest(unittest.TestCase):
 class GitHubClientTest(unittest.TestCase):
     """The REST client against a local server: redirects are refused, not followed."""
 
-    answers = {
+    answers: ClassVar[dict] = {
         "/repos/example/app/issues/182": (200, {"number": 182, "html_url": "https://github.com/example/app/pull/182",
                                                 "pull_request": {}}),
         "/repos/example/app/issues/183": (200, {"number": 183,
@@ -588,7 +650,7 @@ class GitHubClientTest(unittest.TestCase):
         answers = cls.answers
 
         class Handler(http.server.BaseHTTPRequestHandler):
-            def do_GET(self):  # noqa: N802 - http.server's name
+            def do_GET(self):
                 status, body = answers.get(self.path, (404, {"message": "Not Found"}))
                 self.send_response(status)
                 if status == 301:
@@ -674,7 +736,16 @@ class NoCacheTest(unittest.TestCase):
             action = pathlib.Path(tmp, ".github/actions/x/action.yml")
             action.parent.mkdir(parents=True)
             action.write_text("runs:\n  steps:\n    - uses: actions/cache@0123\n")
-            self.assertIn(".github/actions/x/action.yml", errors(ce.check_workflows(pathlib.Path(tmp))))
+            other = pathlib.Path(tmp, "actions/y/action.yaml")
+            other.parent.mkdir(parents=True)
+            other.write_text(action.read_text())
+            ignored = pathlib.Path(tmp, ".git/z/action.yml")
+            ignored.parent.mkdir(parents=True)
+            ignored.write_text(action.read_text())
+            message = errors(ce.check_workflows(pathlib.Path(tmp)))
+            self.assertIn(".github/actions/x/action.yml", message)
+            self.assertIn("actions/y/action.yaml", message)
+            self.assertNotIn(".git/z", message)
 
 
 class ReportTest(unittest.TestCase):

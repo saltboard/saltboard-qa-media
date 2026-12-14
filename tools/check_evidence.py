@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 Bartłomiej Krukowski and the Saltboard contributors
 # SPDX-License-Identifier: Apache-2.0
 
@@ -83,7 +82,12 @@ PULL_NUMBER = re.compile(r"[1-9][0-9]{0,5}")
 FULL_SHA = re.compile(r"[0-9a-f]{40}")
 # One row of the file table in a subfolder README.md: | `<file name>` | `<SHA-256>` |
 HASH_ROW = re.compile(r"\| `(?P<name>[^`|]+)` \| `(?P<sha256>[0-9a-f]{64})` \|")
-URL = re.compile(r"https?://[^\s<>()\[\]`\"']+")
+# Anything a Markdown renderer may turn into a link or an image source: a URL with a scheme (any case), a
+# protocol-relative `//host` and a `www.` autolink.
+_URL_CHAR = r"[^\s<>()\[\]`\"']"
+LINK = re.compile(
+    rf"(?i)\b[a-z][a-z0-9+.-]*://{_URL_CHAR}*|(?<![\w:/])//{_URL_CHAR}+|\bwww\.{_URL_CHAR}+"
+)
 
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 # Chunks that describe the file rather than its pixels: refused by name.
@@ -293,7 +297,7 @@ def check_readme(data: bytes, sub: Subfolder, source: str, media: str) -> tuple[
         return {}, ["README.md holds control characters (only line feeds are allowed)"]
     problems = []
     allowed = (f"https://github.com/{source}/", f"https://github.com/{media}/")
-    urls = [url.rstrip(".,;:!?") for url in URL.findall(text)]
+    urls = [url.rstrip(".,;:!?") for url in LINK.findall(text)]
     for url in urls:
         if not url.startswith(allowed):
             problems.append(f"README.md links outside {source} and {media}: {show(url)}")
@@ -352,13 +356,17 @@ def artifact_hashes(path: pathlib.Path) -> dict[str, str]:
             if name in hashes:
                 raise CheckError(f"artifact file {show(name)} appears twice")
             digest = hashlib.sha256()
-            with archive.open(member) as stream:
-                size = 0
-                while chunk := stream.read(65536):
-                    size += len(chunk)
-                    if size > MAX_FILE_BYTES:
-                        raise CheckError(f"artifact file {show(name)} is larger than {MAX_FILE_BYTES} bytes")
-                    digest.update(chunk)
+            try:
+                with archive.open(member) as stream:
+                    size = 0
+                    while chunk := stream.read(65536):
+                        size += len(chunk)
+                        if size > MAX_FILE_BYTES:
+                            raise CheckError(f"artifact file {show(name)} is larger than {MAX_FILE_BYTES} bytes")
+                        digest.update(chunk)
+            except (zipfile.BadZipFile, zlib.error, EOFError, OSError, RuntimeError, NotImplementedError) as error:
+                # Bad CRC, broken compressed data, encryption or an unknown compression method.
+                raise CheckError(f"artifact file {show(name)} cannot be read: {error}") from None
             hashes[name] = digest.hexdigest()
     return hashes
 
@@ -378,7 +386,7 @@ def parse_artifacts(values: Iterable[str]) -> dict[str, pathlib.Path]:
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *args, **kwargs):  # noqa: ANN002, ANN003 - urllib's signature
+    def redirect_request(self, *args, **kwargs):
         return None
 
 
@@ -904,14 +912,25 @@ def _indent(line: str) -> int:
     return len(line) - len(line.lstrip())
 
 
+def workflow_files(root: pathlib.Path) -> list[pathlib.Path]:
+    """Every workflow (`.github/workflows/*.yml`) and every local action (`action.yml` anywhere outside `.git` and the
+    evidence folders, which hold only images and README.md files)."""
+    workflows = root / ".github" / "workflows"
+    files = set()
+    if workflows.is_dir():
+        files.update(p for p in workflows.iterdir() if p.suffix in (".yml", ".yaml") and p.is_file())
+    for directory, subdirectories, names in os.walk(root):
+        here = pathlib.Path(directory)
+        if here == root:
+            subdirectories[:] = [d for d in subdirectories if d != ".git" and not is_evidence_path(d)]
+        files.update(here / name for name in names if name in ("action.yml", "action.yaml"))
+    return sorted(files)
+
+
 def check_workflows(root: pathlib.Path) -> Report:
     """The "No Actions cache" guard over every workflow and action of the repository."""
     report = Report()
-    github_dir = root / ".github"
-    files = sorted(
-        p for p in github_dir.rglob("*") if p.suffix in (".yml", ".yaml") and p.is_file()
-        and (p.parent == github_dir / "workflows" or p.stem == "action")
-    ) if github_dir.is_dir() else []
+    files = workflow_files(root)
     for path in files:
         for problem in check_no_cache(path.read_text(encoding="utf-8")):
             report.error(f"{path.relative_to(root).as_posix()}: {problem}; no Actions cache in any workflow "
