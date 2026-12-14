@@ -1,0 +1,139 @@
+# SPDX-FileCopyrightText: 2026 Bartłomiej Krukowski and the Saltboard contributors
+# SPDX-License-Identifier: Apache-2.0
+
+name: Checks
+
+# The checks of every pull request (README.md, "Checks"); the ruleset requires them, so their job names stay fixed:
+# "Evidence structure", "PR title and commits", "Validator tests" and "No Actions cache".
+#
+# They run on every pull request, without path filters: a required check that is skipped leaves the PR waiting.
+# Pull requests opened with GITHUB_TOKEN (the publish job) trigger no `pull_request` workflows, so the publish job
+# starts this workflow with `workflow_dispatch` on the evidence branch, with the PR number; the check runs then
+# attach to the PR's head commit. On dispatch the PR's title, base and head come from the REST API, and the head must
+# be the run's commit.
+#
+# Security: read-only token, no secrets, no Actions cache, no `pull_request_target` or `issue_comment`. Event values
+# reach the shell only through the event file and environment variables.
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+  workflow_dispatch:
+    inputs:
+      number:
+        description: Number of the open pull request whose head is the commit this run is started on
+        type: string
+        required: true
+
+permissions: {}
+
+# A newer run for the same pull request replaces an older one.
+concurrency:
+  group: checks-${{ github.event.pull_request.number || inputs.number }}
+  cancel-in-progress: true
+
+env:
+  # The two repositories, named once.
+  SOURCE_REPOSITORY: saltboard/saltboard
+  MEDIA_REPOSITORY: saltboard/saltboard-qa-media
+
+jobs:
+  structure:
+    name: Evidence structure
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read # on workflow_dispatch: the pull request's title, base and head from the REST API
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Pull request
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -I tools/check_evidence.py pull-info --output "$RUNNER_TEMP/pull.json"
+
+      - name: Check
+        # A repository PR passes at once; an evidence PR is validated (tools/check_evidence.py), a mix of both fails.
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          base=$(jq -r .base "$RUNNER_TEMP/pull.json")
+          head=$(jq -r .head "$RUNNER_TEMP/pull.json")
+          python3 -I tools/check_evidence.py pull-request --base "$base" --head "$head"
+
+  title:
+    # A copy of the main repository's .github/workflows/commits.yml (same job name and regular expression); a change
+    # to the Conventional Commits rules updates both.
+    name: PR title and commits
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read # on workflow_dispatch: the pull request's title, base and head from the REST API
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Pull request
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -I tools/check_evidence.py pull-info --output "$RUNNER_TEMP/pull.json"
+
+      - name: Check
+        run: |
+          TITLE=$(jq -r .title "$RUNNER_TEMP/pull.json")
+          BASE=$(jq -r .base "$RUNNER_TEMP/pull.json")
+          HEAD=$(jq -r .head "$RUNNER_TEMP/pull.json")
+          re='^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([a-z0-9._/-]+\))?!?: [^ ].{0,99}$'
+          fail=0
+          if ! printf '%s' "$TITLE" | grep -qE "$re"; then
+            echo "::error::PR title is not a Conventional Commit: '$TITLE'"
+            echo "Expected: type(scope)!: description, e.g. 'feat(today): add weight card'."
+            fail=1
+          fi
+          while IFS= read -r line; do
+            sha=${line%% *}; subject=${line#* }
+            case "$subject" in Merge\ *|Revert\ *|fixup!\ *|squash!\ *|amend!\ *) continue ;; esac
+            if ! printf '%s' "$subject" | grep -qE "$re"; then
+              echo "::error::Commit $sha is not a Conventional Commit: '$subject'"
+              fail=1
+            fi
+          done < <(git log --format='%h %s' "$BASE..$HEAD")
+          exit "$fail"
+
+  tests:
+    name: Validator tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Unit tests
+        run: python3 -I -m unittest discover --start-directory tools --top-level-directory tools --verbose
+
+  no-cache:
+    # Evidence renders run code from pull requests, forks included, which could poison an Actions cache; so no
+    # workflow of this repository restores or saves one (AGENTS.md, "Security").
+    name: No Actions cache
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check
+        run: python3 -I tools/check_evidence.py workflows
