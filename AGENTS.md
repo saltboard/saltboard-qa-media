@@ -21,6 +21,10 @@ repository apply: [saltboard/saltboard `AGENTS.md`](https://github.com/saltboard
 - **Pull requests only**, never direct pushes to `main`. Issues are tracked in `saltboard/saltboard` (Issues are
   off here); a repository pull request names its issue there as `saltboard/saltboard#<n>`, with "Part of" and
   never a closing keyword, which would close the issue in the main repository.
+- **Pull request description**: a repository pull request follows
+  [`.github/PULL_REQUEST_TEMPLATE.md`](.github/PULL_REQUEST_TEMPLATE.md) (Problem, Solution, Tests, Checklist; a
+  ticked box means done, items that do not apply go into the collapsed "Not applicable" list). The publish
+  workflow writes the description of an evidence pull request itself.
 - **Two kinds of pull requests**, never mixed ([README.md](README.md#checks)): evidence pull requests (only new
   evidence) and repository pull requests (anything else).
 - **Review before merge, squash merge only**: the squash commit title is the PR title, the message is empty.
@@ -48,6 +52,11 @@ Only people with write access can start **Publish evidence**. Outside contributo
 artifact or a branch of their fork until a maintainer publishes evidence for them.
 
 ## Running Publish evidence
+
+Publish evidence and the stale pull request cleanup are not in this repository yet
+([saltboard/saltboard#185](https://github.com/saltboard/saltboard/issues/185)); until they are, no evidence can be
+added, and the "Evidence structure" check fails every evidence pull request. The instructions below describe how
+the workflow is run once it is here.
 
 **Actions → Publish evidence → Run workflow** (on `main`), or the REST API. The inputs:
 
@@ -103,6 +112,18 @@ gh api -X POST repos/saltboard/saltboard-qa-media/actions/workflows/publish-evid
   -f ref=main -f 'inputs[number]=<issue>' -f 'inputs[screen]=today' -f 'inputs[languages]=en' \
   -f 'inputs[system]=theme=light,dark' -f 'inputs[description]=website-today'
 ```
+
+### Two scenarios
+
+The details are in [README.md](README.md#two-scenarios); what they mean for a review:
+
+- **After a merge** the evidence records how `main` looks, bugs included. Review whether the evidence is
+  trustworthy, not whether the app is right: images that show a bug are merged, the bug is described in the pull
+  request or issue, and a new issue links them. Close an evidence pull request without merging only when the
+  render itself is wrong (wrong settings or screen, a failed job), and start a new run.
+- **During an issue, before its pull request is merged**, run as often as needed. Merge only the final set (for a
+  bug fix, optionally also the set that shows the bug), link only that one, and close the earlier evidence pull
+  requests with "Superseded by #…".
 
 ### Linking evidence
 

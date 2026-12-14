@@ -63,6 +63,10 @@ Folders are never renamed or moved, and everything merged is kept: links keep wo
 
 ## How evidence gets in
 
+The publish workflow (**Publish evidence**) and the stale pull request cleanup are not in this repository yet
+([saltboard/saltboard#185](https://github.com/saltboard/saltboard/issues/185)); until they are, no evidence can be
+added. Once they are, evidence gets in like this:
+
 1. **A run is started here**, never from `saltboard/saltboard`: **Actions → Publish evidence → Run workflow**,
    with the pull request or issue number and the render settings ([AGENTS.md](AGENTS.md#running-publish-evidence)).
    The workflow renders `saltboard/saltboard` through its callable render workflow, without any token.
@@ -91,7 +95,7 @@ Folders are never renamed or moved, and everything merged is kept: links keep wo
 
 The workflow [`checks.yml`](.github/workflows/checks.yml) runs on every pull request, with no path filters,
 and on `workflow_dispatch` for pull requests that the publish workflow opens (they trigger no `pull_request`
-runs). The ruleset of `main` requires its jobs:
+runs). Its jobs are meant as the required checks of ruleset `main`, which names them by job name:
 
 | Check | What it does |
 |---|---|
@@ -106,9 +110,9 @@ runs). The ruleset of `main` requires its jobs:
   folder and file names, one top-level folder per number and its type in `saltboard/saltboard`, one subfolder per
   run, one `README.md` per subfolder and nothing else, each PNG (signature, chunk structure and CRCs, pixel data
   that decodes, no metadata chunks such as `tEXt`, `iTXt`, `zTXt`, `eXIf`, `tIME`, `gAMA`, `iCCP`, nor any other
-  chunk outside the PNG pixel and colour chunks), the hashes in the subfolder's `README.md` (and, once the
-  run's artifact is given, that the table equals it), the limits and the size budget. Evidence already on `main`
-  is never changed;
+  chunk outside the PNG pixel and colour chunks), the hashes in the subfolder's `README.md` and that its table
+  equals the artifact of the run (the check does not download artifacts yet, so it fails every evidence pull
+  request until it does), the limits and the size budget. Evidence already on `main` is never changed;
 - a **repository pull request** changes anything else (workflows, the validator, `README.md`, …) and is merged by
   a maintainer after review. The structure check passes it at once. Deleting evidence from `main` (the removal
   procedure in [AGENTS.md](AGENTS.md#removing-evidence)) is a repository pull request too.
