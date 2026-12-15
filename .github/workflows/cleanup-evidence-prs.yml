@@ -1,0 +1,42 @@
+# SPDX-FileCopyrightText: 2026 Bartłomiej Krukowski and the Saltboard contributors
+# SPDX-License-Identifier: Apache-2.0
+
+name: Clean up evidence pull requests
+
+# Closes the evidence pull requests that the Publish evidence workflow opened and that stayed unmerged for 14 days,
+# with a comment saying why, and deletes their branches (README.md, "How evidence gets in"). It touches only open pull
+# requests into main by github-actions[bot] from a branch of this repository named evidence/<folder>/<subfolder>
+# (tools/publish_evidence.py, `cleanup`). It checks out only this repository's own tools and runs no other code.
+
+on:
+  schedule:
+    - cron: "41 4 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: cleanup-evidence-prs
+  cancel-in-progress: false
+
+env:
+  SOURCE_REPOSITORY: saltboard/saltboard
+  MEDIA_REPOSITORY: saltboard/saltboard-qa-media
+
+jobs:
+  cleanup:
+    name: Close stale evidence pull requests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # delete the branches of the closed pull requests
+      pull-requests: write # comment on and close the pull requests
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Close stale evidence pull requests
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -I tools/publish_evidence.py cleanup

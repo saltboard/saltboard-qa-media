@@ -1,0 +1,159 @@
+# SPDX-FileCopyrightText: 2026 Bartłomiej Krukowski and the Saltboard contributors
+# SPDX-License-Identifier: Apache-2.0
+
+name: Publish evidence
+
+# Renders one screen of the source repository with synthetic data and opens an evidence pull request with the images
+# (README.md, "How evidence gets in"; AGENTS.md, "Running Publish evidence"). Started by hand on main only
+# (`workflow_dispatch`, people with write access); a re-run is refused, because the run id names the subfolder.
+#
+# resolve -> render -> publish:
+# - `resolve` (read-only) validates every input against its allowlist, asks the REST API what `number` is, resolves the
+#   commit to render to a full SHA of the source repository (a branch or tag, a commit reachable from one, or the
+#   current head of an open pull request) and plans the folder, branch and title. It runs only this repository's own
+#   tools; the source repository's branches and tags are read from a clone that holds commits only.
+# - `render` (read-only, no secrets) calls the source repository's render workflow, which checks the commit again,
+#   runs its code (fork pull requests included) and uploads the PNGs as an artifact of this run. It uses no Actions
+#   cache (`setup-gradle` with `cache-disabled: true`); the "No Actions cache" check cannot see into the called
+#   workflow, which is reviewed in the source repository.
+# - `publish` (write) never checks out or runs code of the source repository and uses only the outputs of `resolve`:
+#   it downloads exactly this run's artifact through the REST API, checks it, writes the subfolder with its README.md,
+#   validates everything with tools/check_evidence.py and only then pushes: a new branch through the Git Data API (no
+#   checkout, no force push; the token stays in a header), the pull request, and a `workflow_dispatch` of checks.yml
+#   on the branch, because pull requests opened with GITHUB_TOKEN trigger no `pull_request` runs.
+#
+# Inputs reach the shell only through environment variables; nothing echoes them before they are validated.
+
+on:
+  workflow_dispatch:
+    inputs:
+      number:
+        description: Pull request or issue of saltboard/saltboard the evidence belongs to
+        type: string
+        required: true
+      ref:
+        description: "Branch, tag or commit of saltboard/saltboard to render; empty = PR head, merge commit or main"
+        type: string
+        default: ""
+      description:
+        description: "Up to 5 words, lowercase a-z0-9 joined by hyphens; empty = screen and languages"
+        type: string
+        default: ""
+      screen:
+        description: "Screen (android/docs/qa-screenshots.md of saltboard/saltboard)"
+        type: string
+        default: today
+      data_set:
+        description: Synthetic data set
+        type: string
+        default: typical-day
+      state:
+        description: State (what Garmin and the cache answer)
+        type: string
+        default: loaded
+      app_settings:
+        description: "App settings, key=value by commas"
+        type: string
+        default: ""
+      languages:
+        description: "Languages: all, or a list such as en, ar"
+        type: string
+        default: all
+      system:
+        description: "Phone: font_scale, screen (WxH dp), density, theme, battery_saver, reduce_transparency"
+        type: string
+        default: font_scale=1.0 screen=411x914 density=xxhdpi theme=light
+
+permissions: {}
+
+# Runs go side by side: each has its own run id, so its own subfolder, branch and artifact.
+concurrency:
+  group: publish-evidence-${{ github.run_id }}
+  cancel-in-progress: false
+
+env:
+  # The two repositories, named once.
+  SOURCE_REPOSITORY: saltboard/saltboard
+  MEDIA_REPOSITORY: saltboard/saltboard-qa-media
+
+jobs:
+  resolve:
+    name: Resolve
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      plan: ${{ steps.resolve.outputs.plan }}
+      sha: ${{ steps.resolve.outputs.sha }}
+      settings: ${{ steps.resolve.outputs.settings }}
+      artifact_name: ${{ steps.resolve.outputs.artifact_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Resolve
+        id: resolve
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          INPUT_NUMBER: ${{ inputs.number }}
+          INPUT_REF: ${{ inputs.ref }}
+          INPUT_DESCRIPTION: ${{ inputs.description }}
+          INPUT_SCREEN: ${{ inputs.screen }}
+          INPUT_DATA_SET: ${{ inputs.data_set }}
+          INPUT_STATE: ${{ inputs.state }}
+          INPUT_APP_SETTINGS: ${{ inputs.app_settings }}
+          INPUT_LANGUAGES: ${{ inputs.languages }}
+          INPUT_SYSTEM: ${{ inputs.system }}
+        run: python3 -I tools/publish_evidence.py resolve
+
+  render:
+    name: Render
+    needs: resolve
+    permissions:
+      contents: read
+    # The render workflow's contract only grows, so `main` renders old commits too (saltboard/saltboard#185,
+    # "Version skew"); the subfolder README.md records this ref and the run.
+    uses: saltboard/saltboard/.github/workflows/qa-render.yml@main # zizmor: ignore[unpinned-uses]
+    with:
+      sha: ${{ needs.resolve.outputs.sha }}
+      settings: ${{ needs.resolve.outputs.settings }}
+      artifact_name: ${{ needs.resolve.outputs.artifact_name }}
+      # Longer than the stale pull request cleanup (14 days), so checks that run again still find the artifact.
+      retention_days: 30
+
+  publish:
+    name: Publish
+    needs: [resolve, render]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # the evidence branch (blobs, trees, commits, ref)
+      pull-requests: write # the evidence pull request
+      actions: write # this run's artifact, and the dispatch of checks.yml on the evidence branch
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Prepare
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PLAN: ${{ needs.resolve.outputs.plan }}
+        run: python3 -I tools/publish_evidence.py prepare --work "$RUNNER_TEMP/evidence"
+
+      - name: Validate
+        # The same validator as the required check, with this run's artifact: nothing is pushed before it passes.
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 -I tools/check_evidence.py directory --root "$RUNNER_TEMP/evidence/root" \
+            --base-tree-json "$RUNNER_TEMP/evidence/base-tree.json" \
+            --artifact "$GITHUB_RUN_ID=$RUNNER_TEMP/evidence/artifact.zip" --require-artifacts
+
+      - name: Push and open the pull request
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PLAN: ${{ needs.resolve.outputs.plan }}
+        run: python3 -I tools/publish_evidence.py push --work "$RUNNER_TEMP/evidence"
