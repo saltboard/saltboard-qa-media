@@ -170,7 +170,8 @@ and the tracking issue never quotes the data.
   repository's Publish evidence workflow started on `main`, at a commit of `main`. Both download it through the REST
   API, without sending the token to the storage address the API redirects to.
 - **Inputs** reach `run:` steps only through `env:`, never through `${{ }}`, and are validated against an
-  allowlist; titles and bodies are built in files, never with `eval`.
+  allowlist; titles, descriptions and comments are built in Python and sent as JSON bodies of REST calls, never
+  through the shell or `eval`.
 - **A pull request can change the checks themselves**, so a repository pull request that touches workflows or
   `tools/` is merged only after a maintainer has reviewed it.
 - **No workflow approves pull requests.**
