@@ -456,7 +456,7 @@ def pull_body(plan: Plan, count: int, source: str, media: str) -> str:
         f"- **Commit:** {source}@{plan.sha}",
         f"- **Why this commit:** {reason_text(plan, item)}",
         f"- **Render workflow:** `{RENDER_WORKFLOW}`",
-        f"- **Run:** https://github.com/{media}/actions/runs/{plan.run_id}",
+        f"- **Run:** <https://github.com/{media}/actions/runs/{plan.run_id}>",
         "",
         "## Render settings",
         "",
@@ -474,7 +474,8 @@ def pull_body(plan: Plan, count: int, source: str, media: str) -> str:
         "- [ ] Images that are not wanted are deleted from this pull request (never added or replaced)",
         "",
         ("A merged set is linked from comments in the source repository by its files on `main`; a set that is not "
-         "wanted is closed without merging, and a later set closes an earlier one with \"Superseded by #…\"."),
+         "wanted is closed without merging, and an earlier set gets a \"Superseded by #…\" comment when a later "
+         "one replaces it."),
         "",
     ])
 
