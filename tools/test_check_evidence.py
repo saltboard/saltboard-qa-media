@@ -686,6 +686,162 @@ class GitHubClientTest(unittest.TestCase):
             self.github.repository_size_kib("example/missing")
 
 
+def publish_run(run_id=int(RUN_ID), **changes):
+    run = {"id": run_id, "repository": {"full_name": MEDIA}, "head_repository": {"full_name": MEDIA},
+           "path": ce.PUBLISH_WORKFLOW, "event": "workflow_dispatch", "head_branch": "main"}
+    run.update(changes)
+    return run
+
+
+def artifact_answer(run_id=int(RUN_ID), artifact_id=7, **changes):
+    artifact = {"id": artifact_id, "name": f"{ce.ARTIFACT_PREFIX}{run_id}", "size_in_bytes": 100, "expired": False,
+                "workflow_run": {"id": run_id}}
+    artifact.update(changes)
+    return {"total_count": 1, "artifacts": [artifact]}
+
+
+class ArtifactClientTest(unittest.TestCase):
+    """Run provenance and artifact downloads against a local server: the zip address comes as a redirect and is
+    fetched without the token."""
+
+    zip_bytes = b"PK-synthetic-zip"
+    seen_authorization: ClassVar[dict] = {}
+
+    @classmethod
+    def setUpClass(cls):
+        test = cls
+        answers = {
+            f"/repos/{MEDIA}/actions/runs/{RUN_ID}": (200, publish_run()),
+            f"/repos/{MEDIA}/actions/runs/1": (200, publish_run(1, path=".github/workflows/checks.yml")),
+            f"/repos/{MEDIA}/actions/runs/2": (200, publish_run(2, event="push", head_branch="feature")),
+            f"/repos/{MEDIA}/actions/runs/3": (200, publish_run(3, repository={"full_name": "other/repo"})),
+            f"/repos/{MEDIA}/actions/runs/4": (200, publish_run(4, head_repository={"full_name": "fork/repo"})),
+            f"/repos/{MEDIA}/actions/runs/5": (200, publish_run(5, path=f"{ce.PUBLISH_WORKFLOW}@refs/heads/main")),
+        }
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                test.seen_authorization[self.path] = self.headers.get("Authorization")
+                path = self.path.split("?")[0]
+                if path == f"/repos/{MEDIA}/actions/artifacts/7/zip":
+                    self.send_response(302)
+                    self.send_header("Location", f"http://127.0.0.1:{self.server.server_port}/blob/7.zip")
+                    self.end_headers()
+                    return
+                if path == f"/repos/{MEDIA}/actions/artifacts/8/zip":
+                    self.send_response(302)
+                    self.send_header("Location", f"http://127.0.0.1:{self.server.server_port}/blob/big.zip")
+                    self.end_headers()
+                    return
+                if path == "/blob/7.zip":
+                    body = test.zip_bytes
+                elif path == "/blob/big.zip":
+                    body = b"x" * (ce.MAX_ARTIFACT_BYTES + 1)
+                else:
+                    status, answer = answers.get(path, (404, {}))
+                    body = json.dumps(answer).encode()
+                    self.send_response(status)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        cls.server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+        cls.github = ce.GitHub(token="t0ken", api_url=f"http://127.0.0.1:{cls.server.server_port}")
+        cls.github.download_schemes = ("http",)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def test_publish_run(self):
+        self.assertEqual(self.github.publish_run(MEDIA, RUN_ID)["id"], int(RUN_ID))
+        self.assertEqual(self.github.publish_run(MEDIA, "5")["id"], 5)
+        for run_id, message in (("1", "not a run of"), ("2", "workflow_dispatch on main"),
+                                ("3", "another repository"), ("4", "fork"), ("6", "not a run of")):
+            with self.subTest(run_id=run_id), self.assertRaisesRegex(ce.CheckError, message):
+                self.github.publish_run(MEDIA, run_id)
+
+    def test_run_artifact(self):
+        cases = [
+            ({}, None),
+            ({"expired": True}, "expired"),
+            ({"workflow_run": {"id": 1}}, "another run"),
+            ({"size_in_bytes": ce.MAX_ARTIFACT_BYTES + 1}, "larger"),
+            ({"name": "other"}, "0 artifacts"),
+        ]
+        for changes, message in cases:
+            with self.subTest(changes=changes), mock.patch.object(
+                    self.github, "get", return_value=(200, artifact_answer(**changes))):
+                if message is None:
+                    self.assertEqual(self.github.run_artifact(MEDIA, RUN_ID)["id"], 7)
+                else:
+                    with self.assertRaisesRegex(ce.CheckError, message):
+                        self.github.run_artifact(MEDIA, RUN_ID)
+        with mock.patch.object(self.github, "get", return_value=(404, {})), \
+                self.assertRaisesRegex(ce.CheckError, "cannot be listed"):
+            self.github.run_artifact(MEDIA, RUN_ID)
+
+    def test_download(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self.github.download_artifact(MEDIA, {"id": 7}, pathlib.Path(tmp) / "a.zip")
+            self.assertEqual(path.read_bytes(), self.zip_bytes)
+            # The token goes to the API, never to the download address.
+            self.assertEqual(self.seen_authorization[f"/repos/{MEDIA}/actions/artifacts/7/zip"], "Bearer t0ken")
+            self.assertIsNone(self.seen_authorization["/blob/7.zip"])
+            with self.assertRaisesRegex(ce.CheckError, "larger"):
+                self.github.download_artifact(MEDIA, {"id": 8}, pathlib.Path(tmp) / "b.zip")
+            with self.assertRaisesRegex(ce.CheckError, "without a download address"):
+                self.github.download_artifact(MEDIA, {"id": 9}, pathlib.Path(tmp) / "c.zip")
+            https_only = ce.GitHub(api_url=self.github.api_url)
+            with self.assertRaisesRegex(ce.CheckError, "not HTTPS"):
+                https_only.download_artifact(MEDIA, {"id": 7}, pathlib.Path(tmp) / "d.zip")
+
+    def test_download_run_artifact(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(
+                self.github, "run_artifact", return_value={"id": 7}):
+            path = self.github.download_run_artifact(MEDIA, RUN_ID, pathlib.Path(tmp) / "artifacts")
+            self.assertEqual(path.name, f"{RUN_ID}.zip")
+            with self.assertRaises(ce.CheckError):
+                self.github.download_run_artifact(MEDIA, "1", pathlib.Path(tmp) / "artifacts")
+
+
+class FetchArtifactsTest(unittest.TestCase):
+    def fetch(self, changes):
+        github = mock.Mock()
+        github.download_run_artifact.side_effect = lambda media, run_id, directory: directory / f"{run_id}.zip"
+        with mock.patch.object(ce, "changed_paths", return_value=changes):
+            found = ce.fetch_artifacts(pathlib.Path("."), "a" * 40, "b" * 40, github, MEDIA, pathlib.Path("/tmp/x"))
+        return found, github
+
+    def test_evidence_pr(self):
+        other = "2026-12-14_49100000009_5b7a7c0_week-en"
+        changes = [ce.Change("A", f"{TOP}/{SUB}/{name}", "100644", "0" * 40) for name in (*IMAGE_NAMES, "README.md")]
+        changes.append(ce.Change("A", f"{TOP}/{other}/README.md", "100644", "0" * 40))
+        changes.append(ce.Change("A", f"{TOP}/bad-name/README.md", "100644", "0" * 40))
+        found, github = self.fetch(changes)
+        self.assertEqual(sorted(found), [RUN_ID, "49100000009"])
+        self.assertEqual(github.download_run_artifact.call_count, 2)
+
+    def test_other_prs_need_none(self):
+        for changes in ([ce.Change("M", "README.md", "100644", "0" * 40)],
+                        [ce.Change("A", f"{TOP}/{SUB}/README.md", "100644", "0" * 40),
+                         ce.Change("M", "AGENTS.md", "100644", "0" * 40)]):
+            found, github = self.fetch(changes)
+            self.assertEqual(found, {})
+            github.download_run_artifact.assert_not_called()
+        with self.assertRaises(ce.CheckError):
+            ce.fetch_artifacts(pathlib.Path("."), "main", "b" * 40, mock.Mock(), MEDIA, pathlib.Path("/tmp/x"))
+
+
 class NoCacheTest(unittest.TestCase):
     def test_refused(self):
         cases = {
