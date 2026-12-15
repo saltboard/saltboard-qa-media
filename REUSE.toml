@@ -1,0 +1,23 @@
+# SPDX-FileCopyrightText: 2026 Bartłomiej Krukowski and the Saltboard contributors
+# SPDX-License-Identifier: Apache-2.0
+
+# REUSE (https://reuse.software) annotations for files that cannot carry a comment header. Every other file has an
+# SPDX header; `reuse lint` checks both (AGENTS.md, "Working on the repository").
+version = 1
+SPDX-PackageName = "Saltboard QA media"
+SPDX-PackageSupplier = "Bartłomiej Krukowski and the Saltboard contributors"
+SPDX-PackageDownloadLocation = "https://github.com/saltboard/saltboard-qa-media"
+
+# Docs without comment syntax (CLAUDE.md holds only its import).
+[[annotations]]
+path = "**/*.md"
+SPDX-FileCopyrightText = "2026 Bartłomiej Krukowski and the Saltboard contributors"
+SPDX-License-Identifier = "Apache-2.0"
+
+# Evidence folders (NNNNNN-pr/, NNNNNN-issue/; REUSE globs know only * and **): the rendered PNGs and the
+# README.md the publish workflow writes next to them.
+[[annotations]]
+path = ["*-pr/**", "*-issue/**"]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 Bartłomiej Krukowski and the Saltboard contributors"
+SPDX-License-Identifier = "Apache-2.0"

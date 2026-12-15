@@ -1,0 +1,15 @@
+# SPDX-FileCopyrightText: 2026 Bartłomiej Krukowski and the Saltboard contributors
+# SPDX-License-Identifier: Apache-2.0
+
+# markdownlint configuration (AGENTS.md, "Working on the repository"), the same rules as saltboard/saltboard.
+config:
+  default: true
+  MD013: false          # line length: prose is wrapped by hand at ~110 columns, tables and links are long
+  MD033: false          # inline HTML: <details>, <br>, comments
+  MD041: false          # first line heading
+  MD024:
+    siblings_only: true # the same subheading under different sections is fine
+  MD036: false          # emphasis used as a short label
+  MD060: false          # table column style: delimiter rows are written compact (|---|)
+globs:
+  - "**/*.md"

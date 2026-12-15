@@ -1,0 +1,141 @@
+# Saltboard QA media
+
+Verified QA screenshot evidence for **[saltboard/saltboard](https://github.com/saltboard/saltboard)**, the
+open-source Android app that shows a person's own Garmin data. Every image here is rendered by the app's QA
+screenshots job from **synthetic data only** and belongs to one pull request or issue of `saltboard/saltboard`.
+Images are reviewed in a pull request before they land on `main`; hand-added images are refused.
+
+**Unofficial, not affiliated with Garmin.** Saltboard is an independent project. It is not affiliated with,
+endorsed by or sponsored by Garmin. Garmin and other Garmin marks are trademarks of Garmin Ltd. or its
+subsidiaries; the screenshots use these names only to say where data would come from ("Data from Garmin") and
+show no Garmin logo.
+
+What this repository is not:
+
+- not a place for real health data, real activities or anyone's own screenshots: everything shown is made up;
+- not an image host for other uses: a consumer such as the project website **copies** the images it needs from
+  `main` into its own place instead of linking them;
+- not where issues are tracked: issues and the app's code live in `saltboard/saltboard`.
+
+Rules for people and AI agents working here, including example runs and the removal procedure, are in
+[AGENTS.md](AGENTS.md).
+
+## Folder structure
+
+```text
+000182-pr/
+  2026-12-13_49100000001_5b7a7c0_today-en-ar/
+    README.md
+    today_typical-day_loaded_ar_fs200_360x800_dark.png
+  2026-12-13_49100000002_5b7a7c0_settings-cjk-ar-id/
+    README.md
+    …
+000183-issue/
+  2026-12-20_49200000003_a1b2c3d_rings-200/
+    …
+```
+
+- **Top-level folder** `NNNNNN-pr` or `NNNNNN-issue`: the number of the pull request or issue in
+  `saltboard/saltboard`, zero-padded to six digits so folders sort by number, and its type, which the checks
+  compare with the REST API. One top-level folder per number; it never has a description, so it never needs a
+  new name. Top-level names that start with a digit are reserved for evidence folders.
+- **Subfolder** `YYYY-MM-DD_<run id>_<sha7>_<description>`, one per run of the publish workflow: the render
+  date, the GitHub Actions run id (unique, so subfolders never collide; it also gives the link to the run), the
+  first 7 characters of the rendered commit, and a short description in lowercase `a-z0-9` words joined by
+  hyphens.
+- **Images** named by the render job: `<screen>_<data set>_<state>_<language>_fs<font>_<W>x<H>_<theme>.png`.
+  One run renders one screen, data set and state; the other parts vary.
+- **`README.md`** in every subfolder, written by the publish workflow. It records what the file names do not, with
+  full URLs (GitHub does not link `owner/repo#n` references in files): the pull request or issue, the rendered
+  commit and why it was chosen, the render settings, the run, the evidence pull request, and a table with the
+  SHA-256 of every rendered image:
+
+  ```markdown
+  | File | SHA-256 |
+  |---|---|
+  | `today_typical-day_loaded_ar_fs200_360x800_dark.png` | `<64 hex digits>` |
+  ```
+
+  Every image in the subfolder must be in that table with the same hash: reviewers may delete images from an
+  evidence pull request, never add them.
+
+Folders are never renamed or moved, and everything merged is kept: links keep working.
+
+## How evidence gets in
+
+The publish workflow (**Publish evidence**) and the stale pull request cleanup are not in this repository yet
+([saltboard/saltboard#185](https://github.com/saltboard/saltboard/issues/185)); until they are, no evidence can be
+added. Once they are, evidence gets in like this:
+
+1. **A run is started here**, never from `saltboard/saltboard`: **Actions → Publish evidence → Run workflow**,
+   with the pull request or issue number and the render settings ([AGENTS.md](AGENTS.md#running-publish-evidence)).
+   The workflow renders `saltboard/saltboard` through its callable render workflow, without any token.
+2. **A pull request opens** with the images in a new subfolder on a new branch. Its title is
+   `test(evidence): <description> (saltboard/saltboard#<number>)` and its description names the pull request or
+   issue, the rendered commit, the render settings and the run.
+3. **Review.** The images are checked in that pull request; unwanted images are deleted from it before merging.
+4. **Squash merge** puts the chosen images on `main` in one commit. Closing without merging discards them.
+5. **Links** from comments in `saltboard/saltboard` always point to files on **`main`** of this repository, added
+   only after the merge. Links to branches break when the branch is deleted.
+
+### Two scenarios
+
+- **After a merge** (for example the items of a QA issue): the evidence records how `main` looks, **bugs
+  included**. The review checks that the evidence is trustworthy, not that the app is right: images that show a
+  bug are merged, the bug is described in the pull request or issue, and a new issue links them. An evidence pull
+  request is closed without merging only when the render itself is wrong (wrong settings or screen, a failed
+  job); a new run follows.
+- **During an issue, before its pull request is merged**: runs follow commits until the result is right. Only
+  the final set is merged and linked; earlier evidence pull requests are closed with "Superseded by #…" (not
+  automatically, because one number can have several open evidence pull requests for different screens). For a
+  bug fix, the set that shows the bug may be merged next to the final one (before and after). Forgotten pull
+  requests are closed by the stale pull request cleanup.
+
+## Checks
+
+The workflow [`checks.yml`](.github/workflows/checks.yml) runs on every pull request, with no path filters,
+and on `workflow_dispatch` for pull requests that the publish workflow opens (they trigger no `pull_request`
+runs). Its jobs are meant as the required checks of ruleset `main`, which names them by job name:
+
+| Check | What it does |
+|---|---|
+| **Evidence structure** | Tells the two kinds of pull requests apart and validates evidence with [`tools/check_evidence.py`](tools/check_evidence.py) |
+| **PR title and commits** | The PR title and every commit follow Conventional Commits (a copy of the check of `saltboard/saltboard`) |
+| **Validator tests** | The validator's unit tests |
+| **No Actions cache** | No workflow or action of this repository uses an Actions cache |
+
+**Two kinds of pull requests**, never mixed in one:
+
+- an **evidence pull request** only adds files in new subfolders of evidence folders. The check validates the
+  folder and file names, one top-level folder per number and its type in `saltboard/saltboard`, one subfolder per
+  run, one `README.md` per subfolder and nothing else, each PNG (signature, chunk structure and CRCs, pixel data
+  that decodes, no metadata chunks such as `tEXt`, `iTXt`, `zTXt`, `eXIf`, `tIME`, `gAMA`, `iCCP`, nor any other
+  chunk outside the PNG pixel and colour chunks), the hashes in the subfolder's `README.md` and that its table
+  equals the artifact of the run (the check does not download artifacts yet, so it fails every evidence pull
+  request until it does), the limits and the size budget. Evidence already on `main` is never changed;
+- a **repository pull request** changes anything else (workflows, the validator, `README.md`, …) and is merged by
+  a maintainer after review. The structure check passes it at once. Deleting evidence from `main` (the removal
+  procedure in [AGENTS.md](AGENTS.md#removing-evidence)) is a repository pull request too.
+
+### Limits
+
+| Limit | Value |
+|---|---|
+| Images per run (subfolder) | 50 |
+| Size of one file | 2 MiB (2,097,152 bytes) |
+| Size of one pull request's evidence | 20 MiB (20,971,520 bytes) |
+| Size of a subfolder `README.md` | 64 KiB |
+
+Images are PNG only, at the render's native size, without metadata, so identical renders are byte-identical.
+
+### Size budget
+
+Everything merged stays in the history, so the repository only grows. The structure check reads its size from
+the REST API: from **700 MiB** it warns, from **900 MiB** it refuses new evidence. That is the signal to start a
+new media repository.
+
+## Licence
+
+[Apache-2.0](LICENSE), as `saltboard/saltboard`, for the files and the images. Licence information follows
+[REUSE](https://reuse.software): SPDX headers in files that can hold a comment, [`REUSE.toml`](REUSE.toml) for the
+others, including every evidence folder.

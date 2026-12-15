@@ -1,0 +1,19 @@
+# SPDX-FileCopyrightText: 2026 Bartłomiej Krukowski and the Saltboard contributors
+# SPDX-License-Identifier: Apache-2.0
+
+# yamllint configuration (AGENTS.md, "Working on the repository"): GitHub Actions and config YAML, the same rules as
+# saltboard/saltboard.
+extends: default
+rules:
+  line-length:
+    max: 140
+    level: warning
+  document-start: disable
+  truthy:
+    # GitHub Actions uses the key "on".
+    check-keys: false
+  comments:
+    min-spaces-from-content: 1
+  indentation:
+    spaces: 2
+    indent-sequences: consistent

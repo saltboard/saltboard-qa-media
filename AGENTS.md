@@ -1,0 +1,184 @@
+# Saltboard QA media — rules for contributors and AI agents
+
+These rules apply to people and to every AI coding agent (Claude Code, Codex, Copilot, Gemini and others) working
+in `saltboard/saltboard-qa-media`. `CLAUDE.md` only imports this file. What this repository holds, its folder
+structure and its checks are in [README.md](README.md); for everything not covered here, the rules of the main
+repository apply: [saltboard/saltboard `AGENTS.md`](https://github.com/saltboard/saltboard/blob/main/AGENTS.md).
+
+## Content
+
+- **Synthetic images only**, rendered by the QA screenshots job from the app's synthetic data sets. Never real
+  health data, real activities, tracks or ids, and never the owner's own screenshots or any image made outside the
+  job. Hand-added images are refused: an image must be listed with its SHA-256 in its subfolder's `README.md`,
+  which the publish workflow writes from its own run's render.
+- **Only the folder structure** of [README.md](README.md#folder-structure): one top-level folder per number,
+  one subfolder per run, one `README.md` per subfolder, PNGs named by the render job. Folders are never renamed or
+  moved; evidence on `main` is never changed, only deleted by the removal procedure below.
+- Images keep the attribution line the screen shows ("Data from Garmin"); never crop it out.
+
+## Workflow
+
+- **Pull requests only**, never direct pushes to `main`. Issues are tracked in `saltboard/saltboard` (Issues are
+  off here); a repository pull request names its issue there as `saltboard/saltboard#<n>`, with "Part of" and
+  never a closing keyword, which would close the issue in the main repository.
+- **Pull request description**: a repository pull request follows
+  [`.github/PULL_REQUEST_TEMPLATE.md`](.github/PULL_REQUEST_TEMPLATE.md) (Problem, Solution, Tests, Checklist; a
+  ticked box means done, items that do not apply go into the collapsed "Not applicable" list). The publish
+  workflow writes the description of an evidence pull request itself.
+- **Two kinds of pull requests**, never mixed ([README.md](README.md#checks)): evidence pull requests (only new
+  evidence) and repository pull requests (anything else).
+- **Review before merge, squash merge only**: the squash commit title is the PR title, the message is empty.
+- **Conventional Commits** for every commit and PR title, checked by "PR title and commits". Evidence pull requests
+  are titled `test(evidence): <description> (saltboard/saltboard#<number>)`; repository pull requests use the
+  type that fits (`ci:`, `docs:`, `fix:`, …).
+- **English** for everything: files, commits, pull requests, comments.
+- **No AI session links**: never add a link to an AI agent session (such as `claude.ai/code/session_…` or another
+  agent's equivalent) to commits, trailers, PR titles or descriptions, comments or files. A generic attribution
+  line without a link to a session is fine.
+- Comments and docs explain what and why in the present tense, never the history.
+
+### Who merges
+
+The rule is the same for people and AI agents:
+
+- an agent reviews the evidence pull request it caused (synthetic data, folder structure, the images show what
+  they must show) and squash merges it **if the account it acts for has merge rights** here; otherwise it leaves
+  the pull request for a maintainer and says so in the pull request or issue it works on;
+- repository pull requests and pull requests that the publish workflow did not open (for example from outside
+  contributors) are always merged by a maintainer, after a review like the main repository's (`pr-review`
+  approach; `security-audit` for any workflow or script change).
+
+Only people with write access can start **Publish evidence**. Outside contributors keep their screenshots as an
+artifact or a branch of their fork until a maintainer publishes evidence for them.
+
+## Running Publish evidence
+
+Publish evidence and the stale pull request cleanup are not in this repository yet
+([saltboard/saltboard#185](https://github.com/saltboard/saltboard/issues/185)); until they are, no evidence can be
+added, and the "Evidence structure" check fails every evidence pull request. The instructions below describe how
+the workflow is run once it is here.
+
+**Actions → Publish evidence → Run workflow** (on `main`), or the REST API. The inputs:
+
+- **`number`** (required): the pull request or issue of `saltboard/saltboard` the evidence belongs to. It decides
+  the top-level folder.
+- **`ref`** (optional): a branch, tag or commit of `saltboard/saltboard` to render, resolved to a full commit SHA
+  at the start. Empty: an open pull request renders its head, a merged one its merge commit, an issue `main`; a
+  pull request closed without merging needs a `ref`. A given `ref` always wins.
+- **`description`** (optional): at most 5 words in lowercase `a-z0-9` joined by hyphens; it names the subfolder
+  and the PR title. Empty: built from the screen and languages.
+- **Render settings**: `screen`, `data_set`, `state`, `app_settings`, `languages`, `system`. Their values are
+  described in one place only, the main repository's
+  [`android/docs/qa-screenshots.md`](https://github.com/saltboard/saltboard/blob/main/android/docs/qa-screenshots.md).
+
+Each run opens one evidence pull request; its description states what was rendered and why.
+
+**Fork pull requests.** Rendering a pull request runs its code. Before starting a run for a pull request from a
+fork, read its diff, as with "Approve and run".
+
+### Example runs
+
+A check after a merge: how the merged pull request #186 looks, from its merge commit (`ref` empty), in four
+languages. The description defaults to `activities-de-pl-fr-en`.
+
+```sh
+gh api -X POST repos/saltboard/saltboard-qa-media/actions/workflows/publish-evidence.yml/dispatches \
+  -f ref=main -f 'inputs[number]=186' -f 'inputs[screen]=activities' -f 'inputs[languages]=de, pl, fr, en'
+```
+
+Iterations during a pull request: the same run after each push to an open pull request renders its new head.
+When the result is right, the last evidence pull request is merged and linked, and the earlier ones are closed
+with "Superseded by #…".
+
+```sh
+gh api -X POST repos/saltboard/saltboard-qa-media/actions/workflows/publish-evidence.yml/dispatches \
+  -f ref=main -f 'inputs[number]=<pull request>' -f 'inputs[screen]=week' -f 'inputs[languages]=en, ar' \
+  -f 'inputs[description]=week-sleep-card'
+```
+
+Arabic at 200 % font, light and dark, on a small window:
+
+```sh
+gh api -X POST repos/saltboard/saltboard-qa-media/actions/workflows/publish-evidence.yml/dispatches \
+  -f ref=main -f 'inputs[number]=182' -f 'inputs[screen]=today' -f 'inputs[languages]=ar' \
+  -f 'inputs[system]=font_scale=2.0 screen=360x800 theme=light,dark' -f 'inputs[description]=today-ar-200'
+```
+
+Images for the website, for its issue in the main repository (an issue renders `main`). After the merge, the
+website copies the images into its own place; it never links them here.
+
+```sh
+gh api -X POST repos/saltboard/saltboard-qa-media/actions/workflows/publish-evidence.yml/dispatches \
+  -f ref=main -f 'inputs[number]=<issue>' -f 'inputs[screen]=today' -f 'inputs[languages]=en' \
+  -f 'inputs[system]=theme=light,dark' -f 'inputs[description]=website-today'
+```
+
+### Two scenarios
+
+The details are in [README.md](README.md#two-scenarios); what they mean for a review:
+
+- **After a merge** the evidence records how `main` looks, bugs included. Review whether the evidence is
+  trustworthy, not whether the app is right: images that show a bug are merged, the bug is described in the pull
+  request or issue, and a new issue links them. Close an evidence pull request without merging only when the
+  render itself is wrong (wrong settings or screen, a failed job), and start a new run.
+- **During an issue, before its pull request is merged**, run as often as needed. Merge only the final set (for a
+  bug fix, optionally also the set that shows the bug), link only that one, and close the earlier evidence pull
+  requests with "Superseded by #…".
+
+### Linking evidence
+
+Comments in `saltboard/saltboard` link only to files on `main` of this repository, after the merge, for example
+`https://github.com/saltboard/saltboard-qa-media/blob/main/000186-pr/<subfolder>/<file>.png`. Never link a branch.
+
+## Removing evidence
+
+If an image must go (for example it shows something it must not):
+
+1. **A pull request that deletes the file** at once. It is a repository pull request: the structure check lets a
+   pull request through that only deletes evidence, and a maintainer merges it.
+2. **For real personal data**, the history is rewritten too: the owner temporarily disables ruleset `main`, runs
+   `git filter-repo --sensitive-data-removal`, force-pushes, re-enables the ruleset and verifies it through the
+   REST API (`GET /repos/saltboard/saltboard-qa-media/rulesets/<id>`).
+3. The owner asks GitHub Support to clear pull request refs and cached views.
+4. The owner asks the owners of forks to delete their copies.
+
+A leak is reported privately as the main repository's
+[`SECURITY.md`](https://github.com/saltboard/saltboard/blob/main/SECURITY.md) describes, never in a public issue,
+and the tracking issue never quotes the data.
+
+## Security
+
+- **No secrets.** The workflows use only this repository's `GITHUB_TOKEN`, read-only by default; each job asks
+  for the least it needs, and nothing here gets write access to another repository.
+- **Triggers:** no `pull_request_target` and no `issue_comment`, in any workflow. Checks run on `pull_request`
+  with a read-only token and on `workflow_dispatch`.
+- **The publish job never runs code of `saltboard/saltboard`.** Rendering runs in its own read-only job through
+  the main repository's callable render workflow; the publish job uses only the validated inputs and its own
+  run's artifact, which it treats as untrusted and validates with this repository's `tools/check_evidence.py`
+  before pushing anything.
+  Pushing is publishing: a closed pull request keeps its images reachable, so every check comes first.
+- **No Actions cache in any workflow** (no `actions/cache`, no `cache` on a setup action, `setup-gradle` only
+  with `cache-disabled: true`): rendered code from a fork could poison it. The "No Actions cache" check enforces
+  this.
+- **Actions** are pinned to full commit SHAs, with `persist-credentials: false` on every checkout.
+- **Inputs** reach `run:` steps only through `env:`, never through `${{ }}`, and are validated against an
+  allowlist; titles and bodies are built in files, never with `eval`.
+- **A pull request can change the checks themselves**, so a repository pull request that touches workflows or
+  `tools/` is merged only after a maintainer has reviewed it.
+- **No workflow approves pull requests.**
+
+## Working on the repository
+
+Before a repository pull request, run from the repository root:
+
+| Check | Command |
+|---|---|
+| Validator tests | `python3 -m unittest discover --start-directory tools --top-level-directory tools` |
+| No Actions cache | `python3 tools/check_evidence.py workflows` |
+| Workflows | `actionlint` and `zizmor .github/workflows` |
+| YAML | `yamllint --strict .` |
+| Markdown | `npx markdownlint-cli2 "**/*.md"` |
+| Licence headers | `reuse lint` |
+
+The validator uses the Python standard library only; its fixtures are generated in the tests. Every new file
+gets the SPDX header (year 2026, no ranges) or is covered by `REUSE.toml`.

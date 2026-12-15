@@ -1,0 +1,13 @@
+# SPDX-FileCopyrightText: 2026 Bartłomiej Krukowski and the Saltboard contributors
+# SPDX-License-Identifier: Apache-2.0
+
+# Editor files and Python caches of the validator's tests.
+.idea/
+.DS_Store
+__pycache__/
+
+# Personal AI agent files: local notes and settings that must not override or extend the shared rules for
+# everyone (Claude Code: CLAUDE.local.md, settings.local.json; Codex: AGENTS.override.md replaces AGENTS.md).
+CLAUDE.local.md
+AGENTS.override.md
+.claude/settings.local.json
