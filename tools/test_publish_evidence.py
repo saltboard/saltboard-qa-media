@@ -229,7 +229,8 @@ class SourceCommitsTest(unittest.TestCase):
 
     @staticmethod
     def git(repo, *args):
-        return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True).stdout.strip()
+        result = subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True)
+        return result.stdout.strip()
 
     def test_resolve(self):
         with tempfile.TemporaryDirectory() as tmp:

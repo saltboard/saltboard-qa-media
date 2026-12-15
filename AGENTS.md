@@ -53,12 +53,8 @@ artifact or a branch of their fork until a maintainer publishes evidence for the
 
 ## Running Publish evidence
 
-Publish evidence and the stale pull request cleanup are not in this repository yet
-([saltboard/saltboard#185](https://github.com/saltboard/saltboard/issues/185)); until they are, no evidence can be
-added, and the "Evidence structure" check fails every evidence pull request. The instructions below describe how
-the workflow is run once it is here.
-
-**Actions → Publish evidence → Run workflow** (on `main`), or the REST API. The inputs:
+**Actions → Publish evidence → Run workflow** on `main` (a run from another branch is refused), or the REST API.
+The inputs:
 
 - **`number`** (required): the pull request or issue of `saltboard/saltboard` the evidence belongs to. It decides
   the top-level folder.
@@ -71,7 +67,10 @@ the workflow is run once it is here.
   described in one place only, the main repository's
   [`android/docs/qa-screenshots.md`](https://github.com/saltboard/saltboard/blob/main/android/docs/qa-screenshots.md).
 
-Each run opens one evidence pull request; its description states what was rendered and why.
+Each run opens one evidence pull request; its description states what was rendered and why. A failed run is not
+re-run: its run id names the subfolder, so a new run is started instead. A run renders at most 50 images: more are
+refused before rendering when the inputs give the count, and with `languages=all`, whose count only the render
+knows, by the validator before anything is pushed.
 
 **Fork pull requests.** Rendering a pull request runs its code. Before starting a run for a pull request from a
 fork, read its diff, as with "Approve and run".
@@ -125,6 +124,9 @@ The details are in [README.md](README.md#two-scenarios); what they mean for a re
   bug fix, optionally also the set that shows the bug), link only that one, and close the earlier evidence pull
   requests with "Superseded by #…".
 
+Closing an evidence pull request by hand also deletes its branch (**Delete branch** on the pull request). Evidence
+pull requests left unmerged for 14 days are closed by the stale pull request cleanup, which deletes their branches.
+
 ### Linking evidence
 
 Comments in `saltboard/saltboard` link only to files on `main` of this repository, after the merge, for example
@@ -160,7 +162,13 @@ and the tracking issue never quotes the data.
 - **No Actions cache in any workflow** (no `actions/cache`, no `cache` on a setup action, `setup-gradle` only
   with `cache-disabled: true`): rendered code from a fork could poison it. The "No Actions cache" check enforces
   this.
-- **Actions** are pinned to full commit SHAs, with `persist-credentials: false` on every checkout.
+- **Actions** are pinned to full commit SHAs, with `persist-credentials: false` on every checkout. The render
+  workflow of `saltboard/saltboard` is called at `@main`, because its contract only grows. The actions it uses that
+  GitHub does not make (`gradle/actions/setup-gradle`) are allowed by full SHA in this repository's Actions
+  settings; when `saltboard/saltboard` changes such a SHA, the owner allows the new one here first.
+- **The publish job takes only its own run's artifact**, and the structure check only an artifact of a run of this
+  repository's Publish evidence workflow started on `main`. Both download it through the REST API, without sending
+  the token to the storage address the API redirects to.
 - **Inputs** reach `run:` steps only through `env:`, never through `${{ }}`, and are validated against an
   allowlist; titles and bodies are built in files, never with `eval`.
 - **A pull request can change the checks themselves**, so a repository pull request that touches workflows or

@@ -63,20 +63,30 @@ Folders are never renamed or moved, and everything merged is kept: links keep wo
 
 ## How evidence gets in
 
-The publish workflow (**Publish evidence**) and the stale pull request cleanup are not in this repository yet
-([saltboard/saltboard#185](https://github.com/saltboard/saltboard/issues/185)); until they are, no evidence can be
-added. Once they are, evidence gets in like this:
+The workflow [**Publish evidence**](.github/workflows/publish-evidence.yml) brings evidence in:
 
-1. **A run is started here**, never from `saltboard/saltboard`: **Actions → Publish evidence → Run workflow**,
-   with the pull request or issue number and the render settings ([AGENTS.md](AGENTS.md#running-publish-evidence)).
-   The workflow renders `saltboard/saltboard` through its callable render workflow, without any token.
-2. **A pull request opens** with the images in a new subfolder on a new branch. Its title is
+1. **A run is started here** on `main`, never from `saltboard/saltboard`: **Actions → Publish evidence → Run
+   workflow**, with the pull request or issue number and the render settings
+   ([AGENTS.md](AGENTS.md#running-publish-evidence)). Its job **Resolve** validates the inputs, resolves the commit
+   to render to a full SHA of `saltboard/saltboard` and plans the subfolder. **Render** renders that commit
+   through the callable render workflow of `saltboard/saltboard`, without any token, and uploads the PNGs as an
+   artifact of the run, kept 30 days. **Publish** never runs any of the rendered code: it takes only that artifact,
+   checks it, writes the subfolder with its `README.md` and validates everything with the same validator as the
+   checks before it pushes anything. A run is never re-run: its run id names the subfolder, so a new run is
+   started instead.
+2. **A pull request opens** from a new branch `evidence/<top-level folder>/<subfolder>`, made of two commits: the
+   images with the subfolder's `README.md`, then that `README.md` with the link to the pull request. Its title is
    `test(evidence): <description> (saltboard/saltboard#<number>)` and its description names the pull request or
-   issue, the rendered commit, the render settings and the run.
+   issue, the rendered commit, the render settings and the run. Pull requests opened by the workflow's token
+   start no `pull_request` runs, so the workflow starts the [checks](#checks) on the branch itself.
 3. **Review.** The images are checked in that pull request; unwanted images are deleted from it before merging.
 4. **Squash merge** puts the chosen images on `main` in one commit. Closing without merging discards them.
 5. **Links** from comments in `saltboard/saltboard` always point to files on **`main`** of this repository, added
    only after the merge. Links to branches break when the branch is deleted.
+
+Evidence pull requests that stay unmerged for **14 days** are closed with a comment, and their branches deleted,
+by the daily [stale pull request cleanup](.github/workflows/cleanup-evidence-prs.yml). It touches only open pull
+requests that the workflow opened from an `evidence/` branch.
 
 ### Two scenarios
 
@@ -111,8 +121,9 @@ runs). Its jobs are meant as the required checks of ruleset `main`, which names 
   run, one `README.md` per subfolder and nothing else, each PNG (signature, chunk structure and CRCs, pixel data
   that decodes, no metadata chunks such as `tEXt`, `iTXt`, `zTXt`, `eXIf`, `tIME`, `gAMA`, `iCCP`, nor any other
   chunk outside the PNG pixel and colour chunks), the hashes in the subfolder's `README.md` and that its table
-  equals the artifact of the run (the check does not download artifacts yet, so it fails every evidence pull
-  request until it does), the limits and the size budget. Evidence already on `main` is never changed;
+  equals the artifact of the run, the limits and the size budget. The check downloads that artifact only from a
+  run of this repository's Publish evidence workflow started on `main`; artifacts are kept 30 days, so an evidence
+  pull request is merged within that time (the stale pull request cleanup closes it after 14). Evidence already on `main` is never changed;
 - a **repository pull request** changes anything else (workflows, the validator, `README.md`, …) and is merged by
   a maintainer after review. The structure check passes it at once. Deleting evidence from `main` (the removal
   procedure in [AGENTS.md](AGENTS.md#removing-evidence)) is a repository pull request too.

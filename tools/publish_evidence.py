@@ -535,8 +535,8 @@ def read_artifact(path: pathlib.Path, plan: Plan) -> dict[str, bytes]:
                                     "_<language>_fs<font>_<W>x<H>_<theme>.png")
             if (match["screen"], match["data_set"], match["state"]) != (
                     plan.settings["screen"], plan.settings["data_set"], plan.settings["state"]):
-                raise ce.CheckError(f"artifact file {ce.show(member.filename)} is not of the screen, data set and state "
-                                    "of this run")
+                raise ce.CheckError(f"artifact file {ce.show(member.filename)} is not of the screen, data set and "
+                                    "state of this run")
             images[member.filename] = archive.read(member)
     if not images:
         raise ce.CheckError("the artifact holds no images")
