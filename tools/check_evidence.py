@@ -15,6 +15,10 @@ and by the job that publishes evidence, so the rules exist once. Commands:
 - `directory --root DIR`: validates the evidence below `DIR` (laid out like the repository) as new evidence, for
   the publish job before it pushes anything. `--base-tree-json FILE` takes the repository's tree (`GET
   /repos/{media}/git/trees/main?recursive=1`) so subfolders and run ids already on `main` are refused too.
+- `artifacts --base REV --head REV --directory DIR --output FILE`: for an evidence PR, downloads the artifact of the
+  run named by each new subfolder into `DIR` and writes one `RUN_ID=PATH` line per run to `FILE`. The run must be a
+  run of this repository's Publish evidence workflow (`.github/workflows/publish-evidence.yml`) started on `main`,
+  at a commit on the history of `--base`.
 - `workflows [--root DIR]`: fails when a workflow or action of the repository uses an Actions cache.
 
 `pull-request` and `directory` take `--artifact RUN_ID=PATH` (repeatable): the PNG artifact of that run, as the zip
@@ -41,6 +45,7 @@ import struct
 import subprocess
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 import zlib
@@ -63,6 +68,14 @@ MAX_DESCRIPTION_LENGTH = 64
 MAX_ARTIFACT_FILES = 200
 # Images larger than this when decoded are refused before decompression.
 MAX_DECODED_BYTES = 256 * 1024 * 1024
+# The largest artifact zip that is downloaded: the evidence of one run never exceeds MAX_PR_BYTES, plus room for the
+# zip's own headers.
+MAX_ARTIFACT_BYTES = MAX_PR_BYTES + 1024 * 1024
+
+# The workflow whose runs render and publish evidence, and the name of the PNG artifact of run <id>: the render
+# workflow uploads it under the name the publish workflow passes in.
+PUBLISH_WORKFLOW = ".github/workflows/publish-evidence.yml"
+ARTIFACT_PREFIX = "qa-screenshots-"
 
 API_URL = "https://api.github.com"
 README = "README.md"
@@ -391,27 +404,42 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 class GitHub:
-    """The read-only REST calls the checks make. Redirects are not followed: a transferred issue is refused."""
+    """The REST calls the checks make, all reads. Redirects are not followed: a transferred issue is refused, and an
+    artifact's download address is fetched without the token."""
+
+    # Schemes an artifact download may be redirected to.
+    download_schemes: tuple[str, ...] = ("https",)
 
     def __init__(self, token: str | None = None, api_url: str = API_URL) -> None:
         self.token = token
         self.api_url = api_url
         self.opener = urllib.request.build_opener(_NoRedirect)
 
-    def get(self, path: str) -> tuple[int, dict]:
-        request = urllib.request.Request(f"{self.api_url}/{path}")
+    def _request(self, method: str, path: str, body: dict | None = None) -> urllib.request.Request:
+        data = None if body is None else json.dumps(body).encode("utf-8")
+        request = urllib.request.Request(f"{self.api_url}/{path}", data=data, method=method)
         request.add_header("Accept", "application/vnd.github+json")
         request.add_header("X-GitHub-Api-Version", "2022-11-28")
         request.add_header("User-Agent", "saltboard-qa-media-checks")
+        if data is not None:
+            request.add_header("Content-Type", "application/json")
         if self.token:
             request.add_header("Authorization", f"Bearer {self.token}")
+        return request
+
+    def send(self, method: str, path: str, body: dict | None = None) -> tuple[int, dict]:
+        """One REST call: the HTTP status and the JSON answer (empty for an error or an empty answer)."""
         try:
-            with self.opener.open(request, timeout=30) as response:
-                return response.status, json.load(response)
+            with self.opener.open(self._request(method, path, body), timeout=60) as response:
+                raw = response.read()
+                return response.status, json.loads(raw) if raw.strip() else {}
         except urllib.error.HTTPError as error:
             return error.code, {}
         except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as error:
-            raise CheckError(f"GET {path} failed: {error}") from None
+            raise CheckError(f"{method} {path} failed: {error}") from None
+
+    def get(self, path: str) -> tuple[int, dict]:
+        return self.send("GET", path)
 
     def item_kind(self, repository: str, number: int) -> str | None:
         """`pr` or `issue` for a number of `repository`, or None when it does not exist."""
@@ -437,6 +465,74 @@ class GitHub:
         if status != 200:
             raise CheckError(f"GET repos/{repository}/pulls/{number} answered HTTP {status}")
         return pull
+
+    def publish_run(self, media: str, run_id: str) -> dict:
+        """The run `run_id` of `media`, which must be a run of the Publish evidence workflow started with
+        `workflow_dispatch` on `main` of `media` itself: only such a run renders evidence."""
+        status, run = self.get(f"repos/{media}/actions/runs/{run_id}")
+        if status != 200 or run.get("id") != int(run_id):
+            raise CheckError(f"run {run_id} is not a run of {media} (HTTP {status})")
+        problems = []
+        if (run.get("repository") or {}).get("full_name") != media:
+            problems.append(f"it belongs to another repository than {media}")
+        if (run.get("head_repository") or {}).get("full_name") != media:
+            problems.append("its workflow comes from a fork")
+        if str(run.get("path", "")).split("@")[0] != PUBLISH_WORKFLOW:
+            problems.append(f"it is not a run of {PUBLISH_WORKFLOW}")
+        if run.get("event") != "workflow_dispatch" or run.get("head_branch") != "main":
+            problems.append("it was not started with workflow_dispatch on main")
+        if not FULL_SHA.fullmatch(str(run.get("head_sha", ""))):
+            problems.append("it has no commit")
+        if problems:
+            raise CheckError(f"run {run_id} cannot hold evidence: {'; '.join(problems)}")
+        return run
+
+    def run_artifact(self, media: str, run_id: str) -> dict:
+        """The one artifact `qa-screenshots-<run id>` of the run, unexpired and within MAX_ARTIFACT_BYTES."""
+        name = f"{ARTIFACT_PREFIX}{run_id}"
+        status, answer = self.get(f"repos/{media}/actions/runs/{run_id}/artifacts?name={name}&per_page=100")
+        if status != 200:
+            raise CheckError(f"the artifacts of run {run_id} cannot be listed (HTTP {status})")
+        artifacts = [a for a in answer.get("artifacts") or [] if a.get("name") == name]
+        if len(artifacts) != 1:
+            raise CheckError(f"run {run_id} has {len(artifacts)} artifacts named {name}; expected exactly one")
+        artifact = artifacts[0]
+        if artifact.get("expired"):
+            raise CheckError(f"the artifact {name} has expired; start a new Publish evidence run")
+        if (artifact.get("workflow_run") or {}).get("id") != int(run_id):
+            raise CheckError(f"the artifact {name} belongs to another run")
+        size = artifact.get("size_in_bytes")
+        if not isinstance(size, int) or not isinstance(artifact.get("id"), int) or size > MAX_ARTIFACT_BYTES:
+            raise CheckError(f"the artifact {name} is larger than {MAX_ARTIFACT_BYTES} bytes or has no size")
+        return artifact
+
+    def download_artifact(self, media: str, artifact: dict, destination: pathlib.Path) -> pathlib.Path:
+        """Saves an artifact's zip to `destination`. The API answers with a redirect to a signed address, which is
+        fetched without the token; the download stops beyond MAX_ARTIFACT_BYTES."""
+        path = f"repos/{media}/actions/artifacts/{artifact['id']}/zip"
+        try:
+            with self.opener.open(self._request("GET", path), timeout=60) as response:
+                raise CheckError(f"GET {path} answered HTTP {response.status} instead of a redirect")
+        except urllib.error.HTTPError as error:
+            location = error.headers.get("Location", "") if error.code in (302, 303, 307) else ""
+            if not location:
+                raise CheckError(f"GET {path} answered HTTP {error.code} without a download address") from None
+        except (urllib.error.URLError, TimeoutError) as error:
+            raise CheckError(f"GET {path} failed: {error}") from None
+        if urllib.parse.urlsplit(location).scheme not in self.download_schemes:
+            raise CheckError(f"the download address of artifact {artifact['id']} is not HTTPS")
+        request = urllib.request.Request(location, headers={"User-Agent": "saltboard-qa-media-checks"})
+        size = 0
+        try:
+            with urllib.request.urlopen(request, timeout=120) as response, destination.open("wb") as out:
+                while chunk := response.read(65536):
+                    size += len(chunk)
+                    if size > MAX_ARTIFACT_BYTES:
+                        raise CheckError(f"artifact {artifact['id']} is larger than {MAX_ARTIFACT_BYTES} bytes")
+                    out.write(chunk)
+        except (urllib.error.URLError, TimeoutError, OSError) as error:
+            raise CheckError(f"artifact {artifact['id']} cannot be downloaded: {error}") from None
+        return destination
 
 
 # Evidence
@@ -781,6 +877,44 @@ def check_pull_request(
     return report
 
 
+def is_ancestor(repo: pathlib.Path, commit: str, rev: str) -> bool:
+    """Whether `commit` is `rev` or one of its ancestors; False when `repo` does not have it."""
+    result = subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", "--end-of-options", commit, rev],
+                            capture_output=True, check=False)
+    return result.returncode == 0
+
+
+def fetch_artifacts(
+    repo: pathlib.Path, base: str, head: str, github: GitHub, media: str, directory: pathlib.Path
+) -> dict[str, pathlib.Path]:
+    """The artifacts of the runs named by the subfolders an evidence PR adds, downloaded into `directory`: one per run
+    id, each from a run of the Publish evidence workflow of `media` (GitHub.publish_run) whose commit is on the history
+    of `base`, the pull request's base on `main`. A run reports `head_branch` main also when it was started from a tag
+    named main, whose workflow could make any artifact; the commit tells them apart. Other pull requests have none;
+    names that do not follow the formats are left to the check."""
+    for rev in (base, head):
+        if not FULL_SHA.fullmatch(rev):
+            raise CheckError(f"{show(rev)} is not a full commit SHA")
+    result = classify(changed_paths(repo, base, head))
+    if result.kind != "evidence" or result.modified_evidence:
+        return {}
+    run_ids = set()
+    for change in result.additions:
+        parts = change.path.split("/")
+        if len(parts) == 3 and (sub := _subfolder(parts[0], parts[1])) is not None:
+            run_ids.add(sub.run_id)
+    found = {}
+    for run_id in sorted(run_ids):
+        commit = github.publish_run(media, run_id)["head_sha"]
+        if not is_ancestor(repo, commit, base):
+            raise CheckError(f"run {run_id} cannot hold evidence: its commit {commit} is not on main (the history of "
+                             f"{base})")
+        artifact = github.run_artifact(media, run_id)
+        directory.mkdir(parents=True, exist_ok=True)
+        found[run_id] = github.download_artifact(media, artifact, directory / f"{run_id}.zip")
+    return found
+
+
 def check_directory(
     root: pathlib.Path,
     base_paths: set[str],
@@ -968,6 +1102,12 @@ def main(argv: list[str] | None = None) -> int:
             command.add_argument("--base-tree-json", type=pathlib.Path)
         command.add_argument("--artifact", action="append", default=[], metavar="RUN_ID=PATH")
         command.add_argument("--require-artifacts", action="store_true")
+    fetch = commands.add_parser("artifacts", help="download the run artifacts of the evidence a pull request adds")
+    fetch.add_argument("--base", required=True)
+    fetch.add_argument("--head", required=True)
+    fetch.add_argument("--repo", default=".", type=pathlib.Path)
+    fetch.add_argument("--directory", required=True, type=pathlib.Path)
+    fetch.add_argument("--output", required=True, type=pathlib.Path)
     workflows = commands.add_parser("workflows", help="fail on any Actions cache in the repository's workflows")
     workflows.add_argument("--root", default=".", type=pathlib.Path)
     args = parser.parse_args(argv)
@@ -984,6 +1124,12 @@ def main(argv: list[str] | None = None) -> int:
                                    os.environ.get("GITHUB_SHA", ""))
                 args.output.write_text(json.dumps(result), encoding="utf-8")
                 print(f"Pull request #{result['number']}: base {result['base']}, head {result['head']}.")
+                return 0
+            if args.command == "artifacts":
+                found = fetch_artifacts(args.repo, args.base, args.head, github, media, args.directory)
+                args.output.write_text("".join(f"{run_id}={path}\n" for run_id, path in found.items()),
+                                       encoding="utf-8")
+                print(f"{len(found)} run artifact(s) downloaded.")
                 return 0
             artifacts = parse_artifacts(args.artifact)
             if args.command == "pull-request":

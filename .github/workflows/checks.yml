@@ -46,6 +46,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: read # on workflow_dispatch: the pull request's title, base and head from the REST API
+      actions: read # the artifact of each new subfolder's Publish evidence run
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -57,17 +58,32 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 -I tools/check_evidence.py pull-info --output "$RUNNER_TEMP/pull.json"
 
+      - name: Artifacts
+        # For an evidence PR: the artifact of the run each new subfolder names, only from a run of this repository's
+        # publish-evidence.yml started on main at a commit of main (artifacts are kept 30 days). Other PRs need none.
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 -I tools/check_evidence.py artifacts --base "$(jq -r .base "$RUNNER_TEMP/pull.json")" \
+            --head "$(jq -r .head "$RUNNER_TEMP/pull.json")" --directory "$RUNNER_TEMP/artifacts" \
+            --output "$RUNNER_TEMP/artifacts.txt"
+
       - name: Check
         # A repository PR passes at once; an evidence PR is validated (tools/check_evidence.py), a mix of both fails.
-        # The file table of every subfolder must equal the artifact of its run (--require-artifacts); this job does not
-        # download artifacts yet, so every evidence PR fails here until it does.
+        # The file table of every subfolder must equal the artifact of its run (--require-artifacts).
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           base=$(jq -r .base "$RUNNER_TEMP/pull.json")
           head=$(jq -r .head "$RUNNER_TEMP/pull.json")
-          python3 -I tools/check_evidence.py pull-request --base "$base" --head "$head" --require-artifacts
+          artifacts=()
+          while IFS= read -r pair; do
+            artifacts+=(--artifact "$pair")
+          done < "$RUNNER_TEMP/artifacts.txt"
+          python3 -I tools/check_evidence.py pull-request --base "$base" --head "$head" --require-artifacts \
+            "${artifacts[@]}"
 
   title:
     # A copy of the main repository's .github/workflows/commits.yml (same job name and regular expression); a change

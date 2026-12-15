@@ -1,0 +1,742 @@
+# SPDX-FileCopyrightText: 2026 Bartłomiej Krukowski and the Saltboard contributors
+# SPDX-License-Identifier: Apache-2.0
+
+"""The steps of the Publish evidence workflow (`.github/workflows/publish-evidence.yml`) and of the stale pull request
+cleanup (`.github/workflows/cleanup-evidence-prs.yml`). Python standard library only; the rules for evidence stay in
+check_evidence.py, which this module uses. Commands:
+
+- `resolve`: validates the inputs (environment variables `INPUT_<NAME>`) against their allowlists, asks the REST API
+  what `number` is, resolves the commit to render to a full SHA of the source repository and writes the plan of the
+  run (folder, branch, title, settings, artifact name) to `GITHUB_OUTPUT`. It runs no code of the source repository:
+  its branches and tags are read from a clone that holds commits only.
+- `prepare --work DIR`: downloads this run's artifact, checks every entry and writes the subfolder (the PNGs and its
+  `README.md`) below `DIR/root`, the tree of `main` for the validator and the commit that tree belongs to.
+- `push --work DIR`: creates the evidence branch through the Git Data API (no checkout, no force), opens the pull
+  request, adds its link to the subfolder's `README.md` and starts the checks on the branch.
+- `cleanup`: closes the evidence pull requests left unmerged for STALE_DAYS days and deletes their branches.
+
+`prepare` and `push` read the plan from the environment variable `PLAN` (the output of `resolve`) and validate it
+again. The repositories come from `SOURCE_REPOSITORY` and `MEDIA_REPOSITORY`, the token from `GITHUB_TOKEN`; the token
+goes only into the `Authorization` header of REST calls.
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import dataclasses
+import datetime
+import hashlib
+import json
+import os
+import pathlib
+import re
+import subprocess
+import sys
+import time
+import zipfile
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+
+import check_evidence as ce  # this directory is on the path only from here on
+
+# Evidence branches: `evidence/<top-level folder>/<subfolder>`.
+BRANCH_PREFIX = "evidence/"
+BRANCH = re.compile(rf"{re.escape(BRANCH_PREFIX)}(?P<top>{ce.TOP_LEVEL.pattern})/(?P<sub>{ce.SUBFOLDER.pattern})")
+# Evidence pull requests left unmerged for this many days are closed. Artifacts are kept longer (30 days), so checks
+# that run again before that still find them.
+STALE_DAYS = 14
+# The account that opens evidence pull requests (GITHUB_TOKEN).
+BOT_LOGIN = "github-actions[bot]"
+# The render workflow and the ref the Publish evidence workflow calls it at, recorded in each README.md.
+RENDER_WORKFLOW = "saltboard/saltboard/.github/workflows/qa-render.yml@main"
+CHECKS_WORKFLOW = "checks.yml"
+
+# The render settings, in the order of android/docs/qa-screenshots.md.
+SETTINGS_KEYS = ("screen", "data_set", "state", "app_settings", "languages", "system")
+MAX_INPUT_LENGTH = 256
+DESCRIPTION = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+){0,4}")
+CHOICE = re.compile(ce._WORD)
+REF = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._/-]{0,199}")
+PULL_HEAD_REF = re.compile(r"refs/pull/(?P<number>[1-9][0-9]{0,5})/head")
+LANGUAGE = re.compile(r"[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*")
+APP_SETTING = re.compile(r"[a-z][a-z0-9_]{0,63}=[A-Za-z0-9._-]{1,64}")
+SYSTEM_SETTING = re.compile(r"[a-z][a-z0-9_]{0,31}=[A-Za-z0-9.]{1,16}(?:,[A-Za-z0-9.]{1,16})*")
+RUN_ID = re.compile(r"[1-9][0-9]{0,19}")
+# Why a commit was rendered: the `ref` input, or the default for the number's type and state.
+REASONS = ("ref", "head", "merge", "main")
+
+
+class InputError(ce.CheckError):
+    """One or more inputs break their allowlist. Messages name the input, never echo its value."""
+
+
+# Inputs
+
+
+def validate_ref(ref: str) -> str | None:
+    """The problem of a `ref` input, or None: a branch, tag or commit name, no option, no `..`, nothing a Markdown
+    renderer turns into a link."""
+    if not REF.fullmatch(ref):
+        return "ref: letters, digits, '.', '_', '/' and '-' only, at most 200, not starting with '-', '.' or '/'"
+    if ".." in ref or "//" in ref or "/." in ref or ref.endswith(("/", ".", ".lock")) or ce.LINK.search(ref):
+        return "ref: not a valid branch, tag or commit name"
+    return None
+
+
+def _items(text: str, separators: str) -> list[str]:
+    return [item for item in re.split(f"[{separators}]+", text) if item]
+
+
+def validate_settings(raw: dict[str, str]) -> tuple[dict[str, str], list[str]]:
+    """The render settings, stripped of surrounding blanks, and the problems of each. The values the render accepts
+    are checked by the render itself (android/docs/qa-screenshots.md); this is the grammar that keeps anything else
+    (backticks, `@`, `#`, `<`, `[`, line breaks, links) out of the run, the README.md and the pull request."""
+    settings = {key: str(raw.get(key) or "").strip() for key in SETTINGS_KEYS}
+    problems = []
+    for key in SETTINGS_KEYS:
+        if len(settings[key]) > MAX_INPUT_LENGTH:
+            problems.append(f"{key}: at most {MAX_INPUT_LENGTH} characters")
+    if problems:
+        return settings, problems
+    for key in ("screen", "data_set", "state"):
+        if not CHOICE.fullmatch(settings[key]) or len(settings[key]) > ce.MAX_DESCRIPTION_LENGTH:
+            problems.append(f"{key}: one name in lowercase a-z0-9 words joined by hyphens, as the render lists them")
+    languages = settings["languages"]
+    if languages != "all" and (not re.fullmatch(r"[A-Za-z0-9, -]+", languages)
+                               or not all(LANGUAGE.fullmatch(tag) and tag.lower() != "all"
+                                          for tag in _items(languages, ", "))
+                               or not _items(languages, ", ")):
+        problems.append("languages: 'all', or language tags separated by commas or spaces")
+    app_settings = settings["app_settings"]
+    if app_settings and (not re.fullmatch(r"[A-Za-z0-9._=, -]+", app_settings)
+                         or not all(APP_SETTING.fullmatch(item) for item in _items(app_settings, ", "))):
+        problems.append("app_settings: key=value items separated by commas or spaces; values of letters, digits, "
+                        "'.', '_' and '-'")
+    system = settings["system"]
+    if system and (not re.fullmatch(r"[A-Za-z0-9._=,; ]+", system)
+                   or not all(SYSTEM_SETTING.fullmatch(item) for item in _items(system, "; "))):
+        problems.append("system: key=value items separated by spaces or ';', values of letters, digits and '.', "
+                        "lists joined by commas")
+    for key in SETTINGS_KEYS:
+        if key not in {p.split(":")[0] for p in problems} and ce.LINK.search(settings[key]):
+            problems.append(f"{key}: must not look like a link")
+    return settings, problems
+
+
+def language_tags(languages: str) -> list[str]:
+    """The distinct language tags of the `languages` setting, in input order (the render ignores case)."""
+    return list(dict.fromkeys(tag.lower() for tag in _items(languages, ", ")))
+
+
+def image_count(settings: dict[str, str]) -> int | None:
+    """How many images the settings ask for (language x font scale x window x theme), or None for `all` languages,
+    whose number only the render knows. A key not given renders one value; a later item replaces an earlier one."""
+    if settings["languages"] == "all":
+        return None
+    lists = {"font_scale": 1, "screen": 1, "theme": 1}
+    for item in _items(settings["system"], "; "):
+        key, _, values = item.partition("=")
+        if key not in lists:
+            continue
+        distinct = set()
+        for value in values.split(","):
+            if key == "font_scale":
+                try:
+                    distinct.add(round(float(value) * 100))
+                except ValueError:
+                    distinct.add(value)
+            else:
+                distinct.add(value.lower().removesuffix("dp"))
+        lists[key] = len(distinct)
+    return len(language_tags(settings["languages"])) * lists["font_scale"] * lists["screen"] * lists["theme"]
+
+
+def default_description(settings: dict[str, str]) -> str:
+    """`<screen>-<languages>`, e.g. `activities-de-pl-fr-en`, or `<screen>-all`."""
+    if settings["languages"] == "all":
+        return f"{settings['screen']}-all"
+    return "-".join([settings["screen"], *language_tags(settings["languages"])])
+
+
+# The plan of a run
+
+
+@dataclasses.dataclass(frozen=True)
+class Plan:
+    """What one run renders and where the evidence goes; everything else is derived from these values."""
+
+    number: int
+    kind: str
+    sha: str
+    reason: str
+    ref: str
+    description: str
+    date: str
+    run_id: str
+    settings: dict[str, str]
+
+    @property
+    def top(self) -> str:
+        return f"{self.number:06d}-{self.kind}"
+
+    @property
+    def subfolder(self) -> str:
+        return f"{self.date}_{self.run_id}_{self.sha[:7]}_{self.description}"
+
+    @property
+    def path(self) -> str:
+        return f"{self.top}/{self.subfolder}"
+
+    @property
+    def branch(self) -> str:
+        return f"{BRANCH_PREFIX}{self.path}"
+
+    @property
+    def artifact_name(self) -> str:
+        return f"{ce.ARTIFACT_PREFIX}{self.run_id}"
+
+    def title(self, source: str) -> str:
+        return f"test(evidence): {self.description} ({source}#{self.number})"
+
+    def to_json(self) -> str:
+        return json.dumps(dataclasses.asdict(self), separators=(",", ":"), sort_keys=True)
+
+    @classmethod
+    def from_json(cls, text: str) -> Plan:
+        """A plan written by `resolve`, validated again: the publish job trusts no value it did not check."""
+        try:
+            data = json.loads(text)
+            plan = cls(**{field.name: data[field.name] for field in dataclasses.fields(cls)})
+        except (json.JSONDecodeError, KeyError, TypeError) as error:
+            raise ce.CheckError(f"the plan is not valid JSON of a plan: {error}") from None
+        plan.validate()
+        return plan
+
+    def validate(self) -> None:
+        problems = []
+        if not isinstance(self.number, int) or not ce.PULL_NUMBER.fullmatch(str(self.number)):
+            problems.append("number")
+        if self.kind not in ("pr", "issue"):
+            problems.append("kind")
+        if not isinstance(self.sha, str) or not ce.FULL_SHA.fullmatch(self.sha):
+            problems.append("sha")
+        if self.reason not in REASONS or (self.reason == "ref") != bool(self.ref):
+            problems.append("reason")
+        if self.ref and validate_ref(self.ref):
+            problems.append("ref")
+        if (not isinstance(self.description, str) or not CHOICE.fullmatch(self.description)
+                or len(self.description) > ce.MAX_DESCRIPTION_LENGTH):
+            problems.append("description")
+        try:
+            datetime.date.fromisoformat(self.date)
+        except (TypeError, ValueError):
+            problems.append("date")
+        if not isinstance(self.run_id, str) or not RUN_ID.fullmatch(self.run_id):
+            problems.append("run_id")
+        if (not isinstance(self.settings, dict) or set(self.settings) != set(SETTINGS_KEYS)
+                or validate_settings(self.settings) != (self.settings, [])):
+            problems.append("settings")
+        if not problems and not (ce.TOP_LEVEL.fullmatch(self.top) and ce.SUBFOLDER.fullmatch(self.subfolder)
+                                 and BRANCH.fullmatch(self.branch)):
+            problems.append("folder names")
+        if problems:
+            raise ce.CheckError(f"the plan has invalid values: {', '.join(problems)}")
+
+
+# Resolve
+
+
+class SourceCommits:
+    """The commits of the source repository's branches and tags, from a bare clone without trees or files: nothing of
+    it is checked out or run. Objects missing from it are never fetched on demand, so a commit that exists only in a
+    fork (forks share the object store) is not found."""
+
+    def __init__(self, url: str, directory: pathlib.Path) -> None:
+        self.directory = directory
+        self.env = {**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0"}
+        self._git("clone", "--quiet", "--bare", "--filter=tree:0", "--", url, str(directory), in_clone=False)
+        self.commits = set(self._git("rev-list", "--branches", "--tags").split())
+
+    def _git(self, *args: str, in_clone: bool = True, check: bool = True) -> str:
+        command = ["git", "-C", str(self.directory), *args] if in_clone else ["git", *args]
+        result = subprocess.run(command, capture_output=True, text=True, env=self.env, check=False)
+        if check and result.returncode != 0:
+            raise ce.CheckError(f"git {args[0]} failed: {result.stderr.strip()}")
+        return result.stdout
+
+    def resolve(self, name: str) -> str | None:
+        """The commit `name` (a branch, tag or commit, full or abbreviated) names, when a branch or tag reaches it."""
+        out = self._git("rev-parse", "--verify", "--quiet", "--end-of-options", f"{name}^{{commit}}", check=False)
+        sha = out.strip()
+        return sha if ce.FULL_SHA.fullmatch(sha) and sha in self.commits else None
+
+
+def read_inputs(env: dict[str, str]) -> tuple[dict[str, str], list[str]]:
+    """The inputs from `INPUT_<NAME>` variables, checked against their allowlists."""
+    inputs = {name: env.get(f"INPUT_{name.upper()}", "") for name in ("number", "ref", "description")}
+    problems = []
+    if not ce.PULL_NUMBER.fullmatch(inputs["number"]):
+        problems.append("number: a pull request or issue number of the source repository, 1 to 999999")
+    inputs["ref"] = inputs["ref"].strip()
+    if inputs["ref"] and (problem := validate_ref(inputs["ref"])):
+        problems.append(problem)
+    if inputs["description"] and (not DESCRIPTION.fullmatch(inputs["description"])
+                                  or len(inputs["description"]) > ce.MAX_DESCRIPTION_LENGTH):
+        problems.append("description: at most 5 words in lowercase a-z0-9 joined by hyphens, at most "
+                        f"{ce.MAX_DESCRIPTION_LENGTH} characters")
+    settings, setting_problems = validate_settings({key: env.get(f"INPUT_{key.upper()}", "") for key in SETTINGS_KEYS})
+    inputs.update(settings)
+    return inputs, problems + setting_problems
+
+
+def _open_pull(github: ce.GitHub, source: str, number: int) -> dict:
+    pull = github.pull(source, number)
+    if (pull.get("base") or {}).get("repo", {}).get("full_name") != source:
+        raise ce.CheckError(f"{source}#{number} is not a pull request into {source}")
+    return pull
+
+
+def resolve_commit(
+    github: ce.GitHub, commits: SourceCommits, source: str, number: int, kind: str, ref: str
+) -> tuple[str, str]:
+    """The full SHA to render and why (REASONS): the `ref` input when given, else the default for the number."""
+    pull = _open_pull(github, source, number) if kind == "pr" else None
+    if ref:
+        if match := PULL_HEAD_REF.fullmatch(ref):
+            other = _open_pull(github, source, int(match["number"]))
+            sha = str((other.get("head") or {}).get("sha", ""))
+            if other.get("state") != "open" or not ce.FULL_SHA.fullmatch(sha):
+                raise ce.CheckError(f"ref: {source}#{match['number']} is not an open pull request")
+            return sha, "ref"
+        sha = commits.resolve(ref)
+        if sha is None and pull and pull.get("state") == "open" and (pull.get("head") or {}).get("sha") == ref:
+            sha = ref  # the current head of the open pull request, also from a fork
+        if sha is None:
+            raise ce.CheckError(f"ref: not a branch or tag of {source}, a commit reachable from one, or the head of "
+                                f"the open pull request #{number}")
+        return sha, "ref"
+    if kind == "issue":
+        sha = commits.resolve("refs/heads/main")
+        if sha is None:
+            raise ce.CheckError(f"{source} has no branch main")
+        return sha, "main"
+    if pull.get("state") == "open":
+        sha = str((pull.get("head") or {}).get("sha", ""))
+        if not ce.FULL_SHA.fullmatch(sha):
+            raise ce.CheckError(f"{source}#{number} has no head commit")
+        return sha, "head"
+    if pull.get("merged_at"):
+        sha = str(pull.get("merge_commit_sha") or "")
+        if not ce.FULL_SHA.fullmatch(sha) or sha not in commits.commits:
+            raise ce.CheckError(f"the merge commit of {source}#{number} is on no branch or tag; give a ref")
+        return sha, "merge"
+    raise ce.CheckError(f"{source}#{number} was closed without merging: give a ref to render")
+
+
+def check_run_context(env: dict[str, str]) -> None:
+    """A run publishes only from `main`, and only in its first attempt: a re-run keeps the run id, which names the
+    subfolder and the artifact, so a new run is started instead."""
+    if env.get("GITHUB_REF") != "refs/heads/main":
+        raise ce.CheckError("Publish evidence runs only on main (Run workflow → Use workflow from: main)")
+    if env.get("GITHUB_RUN_ATTEMPT") != "1":
+        raise ce.CheckError("a re-run keeps the run id of the first attempt, which names the subfolder: start a new "
+                            "Publish evidence run instead")
+
+
+def resolve(
+    env: dict[str, str], github: ce.GitHub, commits_factory, source: str, media: str, today: datetime.date
+) -> Plan:
+    """The plan of this run from its inputs. `commits_factory()` gives the SourceCommits."""
+    check_run_context(env)
+    run_id = env.get("GITHUB_RUN_ID", "")
+    if not RUN_ID.fullmatch(run_id):
+        raise ce.CheckError("GITHUB_RUN_ID is not a run id")
+    inputs, problems = read_inputs(env)
+    if problems:
+        raise InputError("; ".join(problems))
+    settings = {key: inputs[key] for key in SETTINGS_KEYS}
+    description = inputs["description"] or default_description(settings)
+    if not CHOICE.fullmatch(description) or len(description) > ce.MAX_DESCRIPTION_LENGTH:
+        raise InputError(f"the description built from the screen and languages is longer than "
+                         f"{ce.MAX_DESCRIPTION_LENGTH} characters: give a description")
+    count = image_count(settings)
+    if count is not None and count > ce.MAX_IMAGES_PER_SUBFOLDER:
+        raise InputError(f"the settings ask for {count} images; at most {ce.MAX_IMAGES_PER_SUBFOLDER} per run")
+
+    number = int(inputs["number"])
+    kind = github.item_kind(source, number)
+    if kind is None:
+        raise ce.CheckError(f"{source}#{number} does not exist")
+    sha, reason = resolve_commit(github, commits_factory(), source, number, kind, inputs["ref"])
+    plan = Plan(number, kind, sha, reason, inputs["ref"], description, today.isoformat(), run_id, settings)
+    plan.validate()
+
+    status, _ = github.get(f"repos/{media}/contents/{plan.path}?ref=main")
+    if status != 404:
+        raise ce.CheckError(f"{plan.path} already exists on main (HTTP {status}): start a new run")
+    status, _ = github.get(f"repos/{media}/git/ref/heads/{plan.branch}")
+    if status != 404:
+        raise ce.CheckError(f"the branch {plan.branch} already exists (HTTP {status}): start a new run")
+    return plan
+
+
+# README.md of a subfolder and the pull request
+
+
+def item_url(source: str, plan: Plan) -> str:
+    return f"https://github.com/{source}/{'pull' if plan.kind == 'pr' else 'issues'}/{plan.number}"
+
+
+def reason_text(plan: Plan, item: str) -> str:
+    """Why the commit was rendered; `item` names the pull request or issue (a URL or `owner/repo#n`)."""
+    if plan.reason == "ref":
+        return f"the `ref` input `{plan.ref}`"
+    if plan.reason == "head":
+        return f"the head of the open pull request {item} when the run started"
+    if plan.reason == "merge":
+        return f"the merge commit of the pull request {item}"
+    return "`main` when the run started (an issue renders `main`)"
+
+
+def _settings_rows(plan: Plan) -> str:
+    rows = []
+    for key in SETTINGS_KEYS:
+        value = plan.settings[key]
+        rows.append(f"| `{key}` | {f'`{value}`' if value else 'empty: the render default'} |")
+    return "\n".join(rows)
+
+
+def subfolder_readme(plan: Plan, hashes: dict[str, str], source: str, media: str,
+                     pull_number: int | None = None) -> str:
+    """The `README.md` of the subfolder: full URLs (GitHub does not link `owner/repo#n` in files), the settings and
+    the SHA-256 of every rendered image, in the format check_evidence.check_readme enforces."""
+    item = item_url(source, plan)
+    lines = [
+        f"# Evidence: {plan.description}",
+        "",
+        f"- **For:** <{item}>",
+        f"- **Rendered commit:** <https://github.com/{source}/commit/{plan.sha}>",
+        f"- **Why this commit:** {reason_text(plan, 'above')}",
+        f"- **Render workflow:** `{RENDER_WORKFLOW}`",
+        f"- **Run:** <https://github.com/{media}/actions/runs/{plan.run_id}>",
+    ]
+    if pull_number is not None:
+        lines.append(f"- **Evidence pull request:** <https://github.com/{media}/pull/{pull_number}>")
+    lines += [
+        f"- **Rendered on:** {plan.date} (UTC)",
+        "",
+        "## Render settings",
+        "",
+        "| Setting | Value |",
+        "|---|---|",
+        _settings_rows(plan),
+        "",
+        "## Files",
+        "",
+        "| File | SHA-256 |",
+        "|---|---|",
+        *(f"| `{name}` | `{digest}` |" for name, digest in sorted(hashes.items())),
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def pull_body(plan: Plan, count: int, source: str, media: str) -> str:
+    """The description of the evidence pull request: what was rendered and why, the settings and the run. It refers to
+    the item with "Part of", never a closing keyword."""
+    item = f"{source}#{plan.number}"
+    return "\n".join([
+        f"Evidence for {item}: {count} image(s) in `{plan.path}/`.",
+        "",
+        f"Part of {item}",
+        "",
+        "## Rendered",
+        "",
+        f"- **Commit:** {source}@{plan.sha}",
+        f"- **Why this commit:** {reason_text(plan, item)}",
+        f"- **Render workflow:** `{RENDER_WORKFLOW}`",
+        f"- **Run:** <https://github.com/{media}/actions/runs/{plan.run_id}>",
+        "",
+        "## Render settings",
+        "",
+        "| Setting | Value |",
+        "|---|---|",
+        _settings_rows(plan),
+        "",
+        "## Review",
+        "",
+        ("Opened by the Publish evidence workflow, which also starts the checks on this branch. Review the images "
+         "(AGENTS.md, \"Who merges\" and \"Two scenarios\"):"),
+        "",
+        "- [ ] The images show the screen, data set, state, languages and settings above",
+        "- [ ] Synthetic data only; the attribution line (\"Data from Garmin\") is in every image",
+        "- [ ] Images that are not wanted are deleted from this pull request (never added or replaced)",
+        "",
+        ("A merged set is linked from comments in the source repository by its files on `main`; a set that is not "
+         "wanted is closed without merging, and an earlier set gets a \"Superseded by #…\" comment when a later "
+         "one replaces it."),
+        "",
+    ])
+
+
+# GitHub writes
+
+
+def git_blob_sha(data: bytes) -> str:
+    return hashlib.sha1(b"blob %d\0" % len(data) + data, usedforsecurity=False).hexdigest()
+
+
+def call(github: ce.GitHub, method: str, path: str, body: dict | None = None, ok: tuple[int, ...] = (200, 201)) -> dict:
+    status, answer = github.send(method, path, body)
+    if status not in ok:
+        raise ce.CheckError(f"{method} {path.split('?')[0]} answered HTTP {status}")
+    return answer
+
+
+def _sha(answer: dict, what: str) -> str:
+    sha = str(answer.get("sha", ""))
+    if not ce.FULL_SHA.fullmatch(sha):
+        raise ce.CheckError(f"the new {what} has no SHA")
+    return sha
+
+
+def create_tree(github: ce.GitHub, media: str, base_tree: str, files: dict[str, bytes]) -> str:
+    """Uploads each file as a blob (its SHA checked against the content) and returns a new tree on `base_tree`."""
+    entries = []
+    for path, data in sorted(files.items()):
+        answer = call(github, "POST", f"repos/{media}/git/blobs",
+                      {"content": base64.b64encode(data).decode("ascii"), "encoding": "base64"})
+        if _sha(answer, "blob") != git_blob_sha(data):
+            raise ce.CheckError(f"the blob of {path} has another SHA than its content")
+        entries.append({"path": path, "mode": "100644", "type": "blob", "sha": answer["sha"]})
+    return _sha(call(github, "POST", f"repos/{media}/git/trees", {"base_tree": base_tree, "tree": entries}), "tree")
+
+
+def create_commit(github: ce.GitHub, media: str, message: str, tree: str, parent: str) -> str:
+    answer = call(github, "POST", f"repos/{media}/git/commits", {"message": message, "tree": tree, "parents": [parent]})
+    return _sha(answer, "commit")
+
+
+# Prepare and push
+
+
+def read_artifact(path: pathlib.Path, plan: Plan) -> dict[str, bytes]:
+    """The PNGs of the run's artifact, which is untrusted: flat regular files within the size limits
+    (check_evidence.artifact_hashes), named by the file-name grammar with the plan's screen, data set and state, at
+    most MAX_IMAGES_PER_SUBFOLDER. The validator checks every image afterwards."""
+    ce.artifact_hashes(path)
+    images = {}
+    with zipfile.ZipFile(path) as archive:
+        for member in archive.infolist():
+            match = ce.IMAGE.fullmatch(member.filename)
+            if not match:
+                raise ce.CheckError(f"artifact file {ce.show(member.filename)} is not named <screen>_<data set>_<state>"
+                                    "_<language>_fs<font>_<W>x<H>_<theme>.png")
+            if (match["screen"], match["data_set"], match["state"]) != (
+                    plan.settings["screen"], plan.settings["data_set"], plan.settings["state"]):
+                raise ce.CheckError(f"artifact file {ce.show(member.filename)} is not of the screen, data set and "
+                                    "state of this run")
+            images[member.filename] = archive.read(member)
+    if not images:
+        raise ce.CheckError("the artifact holds no images")
+    if len(images) > ce.MAX_IMAGES_PER_SUBFOLDER:
+        raise ce.CheckError(f"the artifact holds {len(images)} images; at most {ce.MAX_IMAGES_PER_SUBFOLDER} per run")
+    return images
+
+
+def prepare(work: pathlib.Path, plan: Plan, github: ce.GitHub, source: str, media: str) -> None:
+    """Downloads and checks this run's artifact, writes the subfolder below `work/root`, the tree of `main`
+    (`work/base-tree.json`) and its commit (`work/base.json`), and keeps the zip as `work/artifact.zip`."""
+    github.publish_run(media, plan.run_id)
+    artifact = github.run_artifact(media, plan.run_id)
+    work.mkdir(parents=True, exist_ok=True)
+    images = read_artifact(github.download_artifact(media, artifact, work / "artifact.zip"), plan)
+    folder = work / "root" / plan.top / plan.subfolder
+    folder.mkdir(parents=True)
+    for name, data in images.items():
+        (folder / name).write_bytes(data)
+    hashes = {name: hashlib.sha256(data).hexdigest() for name, data in images.items()}
+    (folder / ce.README).write_text(subfolder_readme(plan, hashes, source, media), encoding="utf-8")
+
+    ref = call(github, "GET", f"repos/{media}/git/ref/heads/main")
+    commit = str((ref.get("object") or {}).get("sha", ""))
+    if not ce.FULL_SHA.fullmatch(commit):
+        raise ce.CheckError("main has no commit")
+    tree = _sha(call(github, "GET", f"repos/{media}/git/commits/{commit}").get("tree") or {}, "tree of main")
+    base_tree = call(github, "GET", f"repos/{media}/git/trees/{tree}?recursive=1")
+    (work / "base-tree.json").write_text(json.dumps(base_tree), encoding="utf-8")
+    (work / "base.json").write_text(json.dumps({"commit": commit, "tree": tree}), encoding="utf-8")
+    print(f"{len(images)} image(s) and README.md written for {plan.path}; main is {commit}.")
+
+
+def push(work: pathlib.Path, plan: Plan, github: ce.GitHub, source: str, media: str,
+         sleep=time.sleep, attempts: int = 30) -> int:
+    """Creates the branch with the validated subfolder on top of the `main` commit that `prepare` read, opens the pull
+    request, adds its link to README.md in a second commit (a fast-forward, never a force) and starts the checks on
+    the branch: pull requests opened with GITHUB_TOKEN trigger no `pull_request` workflows. Returns the PR number."""
+    base = json.loads((work / "base.json").read_text(encoding="utf-8"))
+    if not all(ce.FULL_SHA.fullmatch(str(base.get(key, ""))) for key in ("commit", "tree")):
+        raise ce.CheckError("base.json holds no commit and tree")
+    folder = work / "root" / plan.top / plan.subfolder
+    files = {f"{plan.path}/{path.name}": path.read_bytes() for path in sorted(folder.iterdir())
+             if path.is_file() and not path.is_symlink()}
+    images = {path: data for path, data in files.items() if ce.IMAGE.fullmatch(path.rsplit("/", 1)[1])}
+    if (not images or set(files) - set(images) != {f"{plan.path}/{ce.README}"}
+            or len(files) != len(list(folder.iterdir()))):
+        raise ce.CheckError(f"{plan.path} must hold the images and one README.md only")
+
+    tree = create_tree(github, media, base["tree"], files)
+    commit = create_commit(github, media, plan.title(source), tree, base["commit"])
+    status, _ = github.send("POST", f"repos/{media}/git/refs", {"ref": f"refs/heads/{plan.branch}", "sha": commit})
+    if status != 201:
+        raise ce.CheckError(f"the branch {plan.branch} cannot be created (HTTP {status}; 422: it exists)")
+    print(f"Branch {plan.branch} created at {commit}.")
+    try:
+        pull = call(github, "POST", f"repos/{media}/pulls", {
+            "title": plan.title(source), "head": plan.branch, "base": "main",
+            "body": pull_body(plan, len(images), source, media),
+        })
+    except ce.CheckError:
+        github.send("DELETE", f"repos/{media}/git/refs/heads/{plan.branch}")
+        raise
+    number = pull.get("number")
+    if not isinstance(number, int) or not ce.PULL_NUMBER.fullmatch(str(number)):
+        raise ce.CheckError("the new pull request has no number")
+    print(f"Pull request #{number} opened.")
+
+    hashes = {path.rsplit("/", 1)[1]: hashlib.sha256(data).hexdigest() for path, data in images.items()}
+    readme = subfolder_readme(plan, hashes, source, media, pull_number=number).encode("utf-8")
+    sub = ce.Subfolder(plan.top, plan.subfolder, plan.number, plan.kind, plan.run_id, plan.sha[:7])
+    table, problems = ce.check_readme(readme, sub, source, media)
+    if problems or table != hashes:
+        raise ce.CheckError(f"the README.md with the pull request link is invalid: {'; '.join(problems)}")
+    linked = create_tree(github, media, tree, {f"{plan.path}/{ce.README}": readme})
+    head = create_commit(github, media, "test(evidence): link the evidence pull request in README.md", linked, commit)
+    call(github, "PATCH", f"repos/{media}/git/refs/heads/{plan.branch}", {"sha": head, "force": False})
+
+    for attempt in range(attempts):
+        if (github.pull(media, number).get("head") or {}).get("sha") == head:
+            break
+        if attempt == attempts - 1:
+            raise ce.CheckError(f"the head of pull request #{number} is not {head} yet; start the checks by hand")
+        sleep(2)
+    call(github, "POST", f"repos/{media}/actions/workflows/{CHECKS_WORKFLOW}/dispatches",
+         {"ref": plan.branch, "inputs": {"number": str(number)}}, ok=(200, 204))
+    print(f"Checks started on {plan.branch} for pull request #{number}.")
+    return number
+
+
+# Stale pull request cleanup
+
+
+def is_stale_evidence(pull: dict, media: str, now: datetime.datetime) -> bool:
+    """An open evidence pull request of the publish workflow (its bot, a branch of this repository named like an
+    evidence branch, into main) opened at least STALE_DAYS days ago."""
+    try:
+        created = datetime.datetime.fromisoformat(str(pull.get("created_at", "")).replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    head = pull.get("head") or {}
+    return (
+        pull.get("state") == "open"
+        and (pull.get("user") or {}).get("login") == BOT_LOGIN
+        and (head.get("repo") or {}).get("full_name") == media
+        and BRANCH.fullmatch(str(head.get("ref", ""))) is not None
+        and (pull.get("base") or {}).get("ref") == "main"
+        and created <= now - datetime.timedelta(days=STALE_DAYS)
+    )
+
+
+def stale_comment(branch: str) -> str:
+    return (
+        f"This evidence pull request stayed unmerged for {STALE_DAYS} days, so the stale pull request cleanup closes "
+        f"it and deletes its branch `{branch}` (README.md, \"How evidence gets in\"). If the evidence is still "
+        "needed, start a new Publish evidence run.\n"
+    )
+
+
+def cleanup(github: ce.GitHub, media: str, now: datetime.datetime) -> list[int]:
+    """Closes the stale evidence pull requests with a comment and deletes their branches; touches nothing else."""
+    pulls = []
+    for page in range(1, 51):
+        status, answer = github.send("GET", f"repos/{media}/pulls?state=open&base=main&per_page=100&page={page}")
+        if status != 200 or not isinstance(answer, list):
+            raise ce.CheckError(f"the open pull requests cannot be listed (HTTP {status})")
+        pulls += answer
+        if len(answer) < 100:
+            break
+    closed = []
+    for pull in pulls:
+        if not is_stale_evidence(pull, media, now):
+            continue
+        number, branch = pull["number"], pull["head"]["ref"]
+        call(github, "POST", f"repos/{media}/issues/{number}/comments", {"body": stale_comment(branch)})
+        call(github, "PATCH", f"repos/{media}/pulls/{number}", {"state": "closed"})
+        call(github, "DELETE", f"repos/{media}/git/refs/heads/{branch}", ok=(204, 422))
+        print(f"Closed #{number} and deleted {branch}.")
+        closed.append(number)
+    print(f"{len(closed)} stale evidence pull request(s) closed.")
+    return closed
+
+
+# Command line
+
+
+def _output(env: dict[str, str], values: dict[str, str]) -> None:
+    with open(env["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+        for key, value in values.items():
+            if "\n" in value:
+                raise ce.CheckError(f"output {key} holds a line break")
+            out.write(f"{key}={value}\n")
+
+
+def _summary(env: dict[str, str], text: str) -> None:
+    if env.get("GITHUB_STEP_SUMMARY"):
+        with open(env["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
+            out.write(text)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("resolve", help="validate the inputs and write the plan of the run")
+    for name in ("prepare", "push"):
+        commands.add_parser(name).add_argument("--work", required=True, type=pathlib.Path)
+    commands.add_parser("cleanup", help="close stale evidence pull requests")
+    args = parser.parse_args(argv)
+    env = dict(os.environ)
+
+    try:
+        source, media = ce._repositories()
+        github = ce.GitHub(env.get("GITHUB_TOKEN") or None)
+        if args.command == "resolve":
+            work = pathlib.Path(env.get("RUNNER_TEMP", ".")) / "source-commits.git"
+            plan = resolve(env, github, lambda: SourceCommits(f"https://github.com/{source}.git", work), source, media,
+                           datetime.datetime.now(datetime.timezone.utc).date())
+            _output(env, {"plan": plan.to_json(), "sha": plan.sha, "artifact_name": plan.artifact_name,
+                          "settings": json.dumps(plan.settings, separators=(",", ":"))})
+            _summary(env, f"## Publish evidence\n\nFor {source}#{plan.number}, rendering {source}@{plan.sha} "
+                          f"({reason_text(plan, f'{source}#{plan.number}')}) into `{plan.path}/`.\n\n"
+                          f"| Setting | Value |\n|---|---|\n{_settings_rows(plan)}\n")
+            print(f"Rendering {plan.sha} for {source}#{plan.number} into {plan.path}.")
+        elif args.command in ("prepare", "push"):
+            check_run_context(env)
+            plan = Plan.from_json(env.get("PLAN", ""))
+            if plan.run_id != env.get("GITHUB_RUN_ID"):
+                raise ce.CheckError("the plan belongs to another run")
+            if args.command == "prepare":
+                prepare(args.work, plan, github, source, media)
+            else:
+                number = push(args.work, plan, github, source, media)
+                _summary(env, f"## Evidence pull request\n\nhttps://github.com/{media}/pull/{number}\n")
+        else:
+            cleanup(github, media, datetime.datetime.now(datetime.timezone.utc))
+    except ce.CheckError as error:
+        ce.Report(errors=[str(error)]).print()
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
