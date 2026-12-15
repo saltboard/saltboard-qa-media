@@ -17,7 +17,8 @@ and by the job that publishes evidence, so the rules exist once. Commands:
   /repos/{media}/git/trees/main?recursive=1`) so subfolders and run ids already on `main` are refused too.
 - `artifacts --base REV --head REV --directory DIR --output FILE`: for an evidence PR, downloads the artifact of the
   run named by each new subfolder into `DIR` and writes one `RUN_ID=PATH` line per run to `FILE`. The run must be a
-  run of this repository's Publish evidence workflow (`.github/workflows/publish-evidence.yml`) started on `main`.
+  run of this repository's Publish evidence workflow (`.github/workflows/publish-evidence.yml`) started on `main`,
+  at a commit on the history of `--base`.
 - `workflows [--root DIR]`: fails when a workflow or action of the repository uses an Actions cache.
 
 `pull-request` and `directory` take `--artifact RUN_ID=PATH` (repeatable): the PNG artifact of that run, as the zip
@@ -480,6 +481,8 @@ class GitHub:
             problems.append(f"it is not a run of {PUBLISH_WORKFLOW}")
         if run.get("event") != "workflow_dispatch" or run.get("head_branch") != "main":
             problems.append("it was not started with workflow_dispatch on main")
+        if not FULL_SHA.fullmatch(str(run.get("head_sha", ""))):
+            problems.append("it has no commit")
         if problems:
             raise CheckError(f"run {run_id} cannot hold evidence: {'; '.join(problems)}")
         return run
@@ -530,13 +533,6 @@ class GitHub:
         except (urllib.error.URLError, TimeoutError, OSError) as error:
             raise CheckError(f"artifact {artifact['id']} cannot be downloaded: {error}") from None
         return destination
-
-    def download_run_artifact(self, media: str, run_id: str, directory: pathlib.Path) -> pathlib.Path:
-        """Checks that `run_id` is a Publish evidence run of `media` and downloads its artifact into `directory`."""
-        self.publish_run(media, run_id)
-        artifact = self.run_artifact(media, run_id)
-        directory.mkdir(parents=True, exist_ok=True)
-        return self.download_artifact(media, artifact, directory / f"{run_id}.zip")
 
 
 # Evidence
@@ -881,12 +877,21 @@ def check_pull_request(
     return report
 
 
+def is_ancestor(repo: pathlib.Path, commit: str, rev: str) -> bool:
+    """Whether `commit` is `rev` or one of its ancestors; False when `repo` does not have it."""
+    result = subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", "--end-of-options", commit, rev],
+                            capture_output=True, check=False)
+    return result.returncode == 0
+
+
 def fetch_artifacts(
     repo: pathlib.Path, base: str, head: str, github: GitHub, media: str, directory: pathlib.Path
 ) -> dict[str, pathlib.Path]:
     """The artifacts of the runs named by the subfolders an evidence PR adds, downloaded into `directory`: one per run
-    id, each from a run of the Publish evidence workflow of `media` (GitHub.publish_run). Other pull requests have
-    none; names that do not follow the formats are left to the check."""
+    id, each from a run of the Publish evidence workflow of `media` (GitHub.publish_run) whose commit is on the history
+    of `base`, the pull request's base on `main`. A run reports `head_branch` main also when it was started from a tag
+    named main, whose workflow could make any artifact; the commit tells them apart. Other pull requests have none;
+    names that do not follow the formats are left to the check."""
     for rev in (base, head):
         if not FULL_SHA.fullmatch(rev):
             raise CheckError(f"{show(rev)} is not a full commit SHA")
@@ -898,7 +903,16 @@ def fetch_artifacts(
         parts = change.path.split("/")
         if len(parts) == 3 and (sub := _subfolder(parts[0], parts[1])) is not None:
             run_ids.add(sub.run_id)
-    return {run_id: github.download_run_artifact(media, run_id, directory) for run_id in sorted(run_ids)}
+    found = {}
+    for run_id in sorted(run_ids):
+        commit = github.publish_run(media, run_id)["head_sha"]
+        if not is_ancestor(repo, commit, base):
+            raise CheckError(f"run {run_id} cannot hold evidence: its commit {commit} is not on main (the history of "
+                             f"{base})")
+        artifact = github.run_artifact(media, run_id)
+        directory.mkdir(parents=True, exist_ok=True)
+        found[run_id] = github.download_artifact(media, artifact, directory / f"{run_id}.zip")
+    return found
 
 
 def check_directory(

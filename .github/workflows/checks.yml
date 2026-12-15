@@ -60,7 +60,7 @@ jobs:
 
       - name: Artifacts
         # For an evidence PR: the artifact of the run each new subfolder names, only from a run of this repository's
-        # publish-evidence.yml started on main (artifacts are kept 30 days). Other PRs need none.
+        # publish-evidence.yml started on main at a commit of main (artifacts are kept 30 days). Other PRs need none.
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |

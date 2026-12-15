@@ -12,6 +12,7 @@ import http.server
 import json
 import pathlib
 import struct
+import subprocess
 import tempfile
 import threading
 import unittest
@@ -688,7 +689,7 @@ class GitHubClientTest(unittest.TestCase):
 
 def publish_run(run_id=int(RUN_ID), **changes):
     run = {"id": run_id, "repository": {"full_name": MEDIA}, "head_repository": {"full_name": MEDIA},
-           "path": ce.PUBLISH_WORKFLOW, "event": "workflow_dispatch", "head_branch": "main"}
+           "path": ce.PUBLISH_WORKFLOW, "event": "workflow_dispatch", "head_branch": "main", "head_sha": "c" * 40}
     run.update(changes)
     return run
 
@@ -717,6 +718,7 @@ class ArtifactClientTest(unittest.TestCase):
             f"/repos/{MEDIA}/actions/runs/3": (200, publish_run(3, repository={"full_name": "other/repo"})),
             f"/repos/{MEDIA}/actions/runs/4": (200, publish_run(4, head_repository={"full_name": "fork/repo"})),
             f"/repos/{MEDIA}/actions/runs/5": (200, publish_run(5, path=f"{ce.PUBLISH_WORKFLOW}@refs/heads/main")),
+            f"/repos/{MEDIA}/actions/runs/7": (200, publish_run(7, head_sha="main")),
         }
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -766,7 +768,8 @@ class ArtifactClientTest(unittest.TestCase):
         self.assertEqual(self.github.publish_run(MEDIA, RUN_ID)["id"], int(RUN_ID))
         self.assertEqual(self.github.publish_run(MEDIA, "5")["id"], 5)
         for run_id, message in (("1", "not a run of"), ("2", "workflow_dispatch on main"),
-                                ("3", "another repository"), ("4", "fork"), ("6", "not a run of")):
+                                ("3", "another repository"), ("4", "fork"), ("6", "not a run of"),
+                                ("7", "no commit")):
             with self.subTest(run_id=run_id), self.assertRaisesRegex(ce.CheckError, message):
                 self.github.publish_run(MEDIA, run_id)
 
@@ -805,39 +808,72 @@ class ArtifactClientTest(unittest.TestCase):
             with self.assertRaisesRegex(ce.CheckError, "not HTTPS"):
                 https_only.download_artifact(MEDIA, {"id": 7}, pathlib.Path(tmp) / "d.zip")
 
-    def test_download_run_artifact(self):
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(
-                self.github, "run_artifact", return_value={"id": 7}):
-            path = self.github.download_run_artifact(MEDIA, RUN_ID, pathlib.Path(tmp) / "artifacts")
-            self.assertEqual(path.name, f"{RUN_ID}.zip")
-            with self.assertRaises(ce.CheckError):
-                self.github.download_run_artifact(MEDIA, "1", pathlib.Path(tmp) / "artifacts")
 
 
 class FetchArtifactsTest(unittest.TestCase):
-    def fetch(self, changes):
-        github = mock.Mock()
-        github.download_run_artifact.side_effect = lambda media, run_id, directory: directory / f"{run_id}.zip"
-        with mock.patch.object(ce, "changed_paths", return_value=changes):
-            found = ce.fetch_artifacts(pathlib.Path("."), "a" * 40, "b" * 40, github, MEDIA, pathlib.Path("/tmp/x"))
-        return found, github
+    RUN_COMMIT = "c" * 40
 
-    def test_evidence_pr(self):
+    def fetch(self, changes, on_main=True, tmp="/tmp/x"):
+        github = mock.Mock()
+        github.publish_run.side_effect = lambda media, run_id: publish_run(int(run_id), head_sha=self.RUN_COMMIT)
+        github.run_artifact.side_effect = lambda media, run_id: artifact_answer(int(run_id))["artifacts"][0]
+        github.download_artifact.side_effect = lambda media, artifact, destination: destination
+        with mock.patch.object(ce, "changed_paths", return_value=changes), \
+                mock.patch.object(ce, "is_ancestor", return_value=on_main) as is_ancestor:
+            found = ce.fetch_artifacts(pathlib.Path("."), "a" * 40, "b" * 40, github, MEDIA, pathlib.Path(tmp))
+        return found, github, is_ancestor
+
+    def evidence_changes(self):
         other = "2026-12-14_49100000009_5b7a7c0_week-en"
         changes = [ce.Change("A", f"{TOP}/{SUB}/{name}", "100644", "0" * 40) for name in (*IMAGE_NAMES, "README.md")]
         changes.append(ce.Change("A", f"{TOP}/{other}/README.md", "100644", "0" * 40))
         changes.append(ce.Change("A", f"{TOP}/bad-name/README.md", "100644", "0" * 40))
-        found, github = self.fetch(changes)
-        self.assertEqual(sorted(found), [RUN_ID, "49100000009"])
-        self.assertEqual(github.download_run_artifact.call_count, 2)
+        return changes
+
+    def test_evidence_pr(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            found, github, is_ancestor = self.fetch(self.evidence_changes(), tmp=f"{tmp}/artifacts")
+            self.assertEqual(found, {run_id: pathlib.Path(tmp, "artifacts", f"{run_id}.zip")
+                                     for run_id in (RUN_ID, "49100000009")})
+        self.assertEqual(github.download_artifact.call_count, 2)
+        is_ancestor.assert_called_with(pathlib.Path("."), self.RUN_COMMIT, "a" * 40)
+
+    def test_run_not_on_main(self):
+        # A run started from a tag named main reports head_branch main; its commit is not on main.
+        with self.assertRaisesRegex(ce.CheckError, "not on main"):
+            self.fetch(self.evidence_changes(), on_main=False)
 
     def test_other_prs_need_none(self):
         for changes in ([ce.Change("M", "README.md", "100644", "0" * 40)],
                         [ce.Change("A", f"{TOP}/{SUB}/README.md", "100644", "0" * 40),
                          ce.Change("M", "AGENTS.md", "100644", "0" * 40)]):
-            found, github = self.fetch(changes)
+            found, github, _ = self.fetch(changes)
             self.assertEqual(found, {})
-            github.download_run_artifact.assert_not_called()
+            github.publish_run.assert_not_called()
+            github.download_artifact.assert_not_called()
+
+    def test_is_ancestor(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            def git(*args):
+                return subprocess.run(["git", "-C", tmp, *args], check=True, capture_output=True,
+                                      text=True).stdout.strip()
+
+            git("init", "-q", "-b", "main")
+            git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-q", "--allow-empty",
+                "-m", "first")
+            first = git("rev-parse", "HEAD")
+            git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-q", "--allow-empty",
+                "-m", "second")
+            second = git("rev-parse", "HEAD")
+            git("checkout", "-q", "--detach", first)
+            git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-q", "--allow-empty",
+                "-m", "tagged")
+            tagged = git("rev-parse", "HEAD")
+            repo = pathlib.Path(tmp)
+            self.assertTrue(ce.is_ancestor(repo, first, second))
+            self.assertTrue(ce.is_ancestor(repo, second, second))
+            self.assertFalse(ce.is_ancestor(repo, tagged, second))
+            self.assertFalse(ce.is_ancestor(repo, "d" * 40, second))
         with self.assertRaises(ce.CheckError):
             ce.fetch_artifacts(pathlib.Path("."), "main", "b" * 40, mock.Mock(), MEDIA, pathlib.Path("/tmp/x"))
 

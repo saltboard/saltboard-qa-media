@@ -167,8 +167,8 @@ and the tracking issue never quotes the data.
   GitHub does not make (`gradle/actions/setup-gradle`) are allowed by full SHA in this repository's Actions
   settings; when `saltboard/saltboard` changes such a SHA, the owner allows the new one here first.
 - **The publish job takes only its own run's artifact**, and the structure check only an artifact of a run of this
-  repository's Publish evidence workflow started on `main`. Both download it through the REST API, without sending
-  the token to the storage address the API redirects to.
+  repository's Publish evidence workflow started on `main`, at a commit of `main`. Both download it through the REST
+  API, without sending the token to the storage address the API redirects to.
 - **Inputs** reach `run:` steps only through `env:`, never through `${{ }}`, and are validated against an
   allowlist; titles and bodies are built in files, never with `eval`.
 - **A pull request can change the checks themselves**, so a repository pull request that touches workflows or

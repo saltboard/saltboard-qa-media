@@ -122,8 +122,9 @@ runs). Its jobs are meant as the required checks of ruleset `main`, which names 
   that decodes, no metadata chunks such as `tEXt`, `iTXt`, `zTXt`, `eXIf`, `tIME`, `gAMA`, `iCCP`, nor any other
   chunk outside the PNG pixel and colour chunks), the hashes in the subfolder's `README.md` and that its table
   equals the artifact of the run, the limits and the size budget. The check downloads that artifact only from a
-  run of this repository's Publish evidence workflow started on `main`; artifacts are kept 30 days, so an evidence
-  pull request is merged within that time (the stale pull request cleanup closes it after 14). Evidence already on `main` is never changed;
+  run of this repository's Publish evidence workflow started on `main`, at a commit of `main`; artifacts are kept
+  30 days, so an evidence pull request is merged within that time (the stale pull request cleanup closes it after
+  14 days). Evidence already on `main` is never changed;
 - a **repository pull request** changes anything else (workflows, the validator, `README.md`, …) and is merged by
   a maintainer after review. The structure check passes it at once. Deleting evidence from `main` (the removal
   procedure in [AGENTS.md](AGENTS.md#removing-evidence)) is a repository pull request too.
