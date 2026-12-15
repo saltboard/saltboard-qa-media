@@ -104,7 +104,8 @@ def validate_settings(raw: dict[str, str]) -> tuple[dict[str, str], list[str]]:
             problems.append(f"{key}: one name in lowercase a-z0-9 words joined by hyphens, as the render lists them")
     languages = settings["languages"]
     if languages != "all" and (not re.fullmatch(r"[A-Za-z0-9, -]+", languages)
-                               or not all(LANGUAGE.fullmatch(tag) for tag in _items(languages, ", "))
+                               or not all(LANGUAGE.fullmatch(tag) and tag.lower() != "all"
+                                          for tag in _items(languages, ", "))
                                or not _items(languages, ", ")):
         problems.append("languages: 'all', or language tags separated by commas or spaces")
     app_settings = settings["app_settings"]
@@ -579,8 +580,9 @@ def push(work: pathlib.Path, plan: Plan, github: ce.GitHub, source: str, media: 
     folder = work / "root" / plan.top / plan.subfolder
     files = {f"{plan.path}/{path.name}": path.read_bytes() for path in sorted(folder.iterdir())
              if path.is_file() and not path.is_symlink()}
-    images = {path: data for path, data in files.items() if not path.endswith(f"/{ce.README}")}
-    if not images or len(files) != len(images) + 1 or len(files) != len(list(folder.iterdir())):
+    images = {path: data for path, data in files.items() if ce.IMAGE.fullmatch(path.rsplit("/", 1)[1])}
+    if (not images or set(files) - set(images) != {f"{plan.path}/{ce.README}"}
+            or len(files) != len(list(folder.iterdir()))):
         raise ce.CheckError(f"{plan.path} must hold the images and one README.md only")
 
     tree = create_tree(github, media, base["tree"], files)
