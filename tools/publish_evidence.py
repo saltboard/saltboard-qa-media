@@ -481,7 +481,8 @@ def pull_body(plan: Plan, count: int, source: str, media: str) -> str:
          "images (AGENTS.md, \"Who merges\" and \"Two scenarios\"):"),
         "",
         "- [ ] The images show the screen, data set, state, languages and settings above",
-        "- [ ] Synthetic data only; the attribution line (\"Data from Garmin\") is in every image",
+        ("- [ ] Synthetic data only; the attribution line (\"Data from Garmin\") is in every image of a data "
+         "screen (screens without Garmin data, such as Settings, have none)"),
         "- [ ] Images that are not wanted are deleted from this pull request (never added or replaced)",
         "",
         ("A merged set is linked from comments in the source repository by its files on `main`; a set that is not "
