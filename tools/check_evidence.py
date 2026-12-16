@@ -787,60 +787,30 @@ class Change:
 
 @dataclasses.dataclass
 class Classification:
-    """The kind of a pull request: `evidence`, `repository` or `mixed`, with the changes behind it. `moves` pairs
-    each deleted file outside `evidence/` with the byte-identical file it moved to inside it."""
+    """The kind of a pull request: `evidence`, `repository` or `mixed`, with the changes behind it."""
 
     kind: str
     additions: list[Change]
     removals: list[Change]
     others: list[Change]
     modified_evidence: list[Change]
-    moves: list[tuple[Change, Change]] = dataclasses.field(default_factory=list)
-
-
-def _is_root_evidence(path: str) -> bool:
-    """Whether `path` is an evidence file in a number folder at the repository root,
-    `NNNNNN-<pr|issue>/<subfolder>/<file>`: the only place evidence moves into `evidence/` from."""
-    parts = path.split("/")
-    return (len(parts) == 3 and _subfolder(parts[0], parts[1]) is not None
-            and (parts[2] == README or IMAGE.fullmatch(parts[2]) is not None))
-
-
-def find_moves(changes: list[Change]) -> list[tuple[Change, Change]]:
-    """Evidence moved into `evidence/` unchanged: a plain file deleted from a number folder at the repository root
-    and a plain file added as `evidence/<the same path>` (same number folder, subfolder and file name) with the same
-    blob, so the bytes are identical. `git mv` of such a folder into `evidence/` gives exactly these pairs."""
-    sources: dict[tuple[str, str], Change] = {}
-    for change in changes:
-        if change.status == "D" and change.old_mode == "100644" and _is_root_evidence(change.path):
-            sources.setdefault((change.path, change.old_blob), change)
-    moves = []
-    for change in changes:
-        if change.status != "A" or change.mode != "100644" or evidence_subfolder(change.path) is None:
-            continue
-        source = sources.pop((change.path.split("/", 1)[1], change.blob), None)
-        if source is not None:
-            moves.append((source, change))
-    return moves
 
 
 def classify(changes: list[Change]) -> Classification:
     """Evidence PRs only add evidence files; repository PRs change anything else, which includes deleting evidence
-    already on main (the removal procedure) and moving evidence into `evidence/` unchanged (find_moves). A PR with
-    both is `mixed`. Evidence on main is never changed in place."""
-    moves = find_moves(changes)
-    moved = {id(change) for pair in moves for change in pair}
-    additions = [c for c in changes if is_evidence_path(c.path) and c.status == "A" and id(c) not in moved]
+    already on main (the removal procedure). A PR with both is `mixed`. Evidence on main is never changed in
+    place."""
+    additions = [c for c in changes if is_evidence_path(c.path) and c.status == "A"]
     removals = [c for c in changes if is_evidence_path(c.path) and c.status == "D"]
     modified = [c for c in changes if is_evidence_path(c.path) and c.status not in ("A", "D")]
-    others = [c for c in changes if not is_evidence_path(c.path) and id(c) not in moved]
-    if additions and (removals or others or modified or moves):
+    others = [c for c in changes if not is_evidence_path(c.path)]
+    if additions and (removals or others or modified):
         kind = "mixed"
     elif additions:
         kind = "evidence"
     else:
         kind = "repository"
-    return Classification(kind, additions, removals, others, modified, moves)
+    return Classification(kind, additions, removals, others, modified)
 
 
 def git(repo: pathlib.Path, *args: str) -> bytes:
@@ -909,9 +879,6 @@ def check_pull_request(
         if result.removals:
             report.notice(f"It deletes {len(result.removals)} evidence file(s) from main (removal procedure); a "
                           "maintainer reviews and merges it.")
-        if result.moves:
-            report.notice(f"It moves {len(result.moves)} evidence file(s) into {EVIDENCE_ROOT}/ unchanged (same "
-                          "bytes, folder and file names); a maintainer reviews and merges it and updates links.")
         return report
 
     def reader(blob: str) -> Callable[[], bytes]:

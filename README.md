@@ -62,9 +62,7 @@ evidence/
   Every image in the subfolder must be in that table with the same hash: reviewers may delete images from an
   evidence pull request, never add them.
 
-Evidence is never changed or renamed, and everything merged is kept: links keep working. The only move the checks
-accept is one from a number folder at the repository root into `evidence/` that keeps every file's bytes, number
-folder, subfolder and file name, in a repository pull request that also updates any link to the old place.
+Evidence is never changed or renamed, and everything merged is kept: links keep working.
 
 ## How evidence gets in
 
@@ -134,10 +132,9 @@ path filters. Its jobs are the required checks of ruleset `main`, which names th
   14 days). Evidence already on `main` is never changed;
 - a **repository pull request** changes anything else (workflows, the validator, `README.md`, …) and is merged by
   a maintainer after review. The structure check passes it at once. Deleting evidence from `main` (the removal
-  procedure in [AGENTS.md](AGENTS.md#removing-evidence)) is a repository pull request too, and so is moving
-  evidence into `evidence/` with `git mv`: each file it adds there must be byte-identical to a file it deletes
-  from the same number folder, subfolder and file name at the repository root; anything else added in `evidence/` makes it an
-  evidence pull request mixed with other changes, which fails.
+  procedure in [AGENTS.md](AGENTS.md#removing-evidence)) is a repository pull request too. A pull request that
+  adds files in `evidence/` and changes anything else, such as a number folder outside `evidence/`, mixes both
+  kinds and fails.
 
 ### Limits
 

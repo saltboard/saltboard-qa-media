@@ -507,11 +507,6 @@ class PullRequestTest(unittest.TestCase):
             return ce.Change(status, path, "000000", "0" * 40, mode, blob)
         return ce.Change(status, path, mode, blob, "000000" if status == "A" else mode, "0" * 40)
 
-    def move(self, path, blob="a" * 40, source=None):
-        """A `git mv` of one evidence file from `source` (default: the old layout at the root) into evidence/."""
-        source = source or path.split("/", 1)[1]
-        return [self.change("D", source, blob=blob), self.change("A", path, blob=blob)]
-
     def test_classify(self):
         new = self.change("A", f"{ROOT}/{TOP}/{SUB}/README.md")
         self.assertEqual(ce.classify([new]).kind, "evidence")
@@ -525,44 +520,17 @@ class PullRequestTest(unittest.TestCase):
         # Anything in evidence/ counts as evidence, so a malformed folder is validated, not waved through.
         self.assertEqual(ce.classify([self.change("A", f"{ROOT}/182-pr/x.png")]).kind, "evidence")
         self.assertEqual(ce.classify([self.change("A", f"{ROOT}/README.md")]).kind, "evidence")
-        # Outside evidence/ nothing is evidence, also a folder named like one.
+        # Outside evidence/ nothing is evidence, also a number folder at the repository root: alone it is a
+        # repository PR, next to new evidence the PR is mixed.
+        root_level = self.change("A", f"{TOP}/{SUB}/{IMAGE_NAMES[0]}")
         self.assertEqual(ce.classify([self.change("A", f"{TOP}/{SUB}/README.md")]).kind, "repository")
-
-    def test_moves(self):
-        files = [f"{ROOT}/{TOP}/{SUB}/{name}" for name in (*IMAGE_NAMES, "README.md")]
-        changes = [c for i, path in enumerate(files) for c in self.move(path, blob=f"{i:040x}")]
-        result = ce.classify(changes)
-        self.assertEqual((result.kind, len(result.moves), result.additions, result.others), ("repository", 3, [], []))
-        self.assertEqual(ce.classify([*changes, self.change("M", "README.md")]).kind, "repository")
-        # A move next to new evidence is mixed.
-        self.assertEqual(ce.classify([*changes, self.change("A", f"{ROOT}/000180-pr/{SUB}/README.md")]).kind, "mixed")
-        # Not moves, so new evidence: other bytes, another folder or file name, a mode other than 100644.
-        path = files[0]
-        old = path.split("/", 1)[1]
-        not_moves = [
-            [self.change("D", old, blob="b" * 40), self.change("A", path, blob="a" * 40)],
-            self.move(path, source=f"000180-pr/{SUB}/{IMAGE_NAMES[0]}"),
-            self.move(path, source=f"{TOP}/{SUB}/{IMAGE_NAMES[1]}"),
-            self.move(path, source=f"{TOP}/2026-12-13_{RUN_ID}_5b7a7c0_other/{IMAGE_NAMES[0]}"),
-            [self.change("D", old, mode="100755", blob="a" * 40), self.change("A", path, blob="a" * 40)],
-            [self.change("D", old, blob="a" * 40), self.change("A", path, mode="100755", blob="a" * 40)],
-            self.move(f"{ROOT}/{TOP}/{SUB}/notes.txt"),
-        ]
-        for pair in not_moves:
-            with self.subTest(pair=pair):
-                result = ce.classify(pair)
-                self.assertEqual((result.moves, result.additions), ([], [pair[1]]))
-        # Only a number folder at the repository root moves: a source deeper in the tree, which a repository PR
-        # could have added there without any validation, is not a move but new evidence next to a deletion.
-        for source in (f"old/{old}", f"{ROOT}/x/{old}", f"docs/{ROOT}/{old}"):
-            with self.subTest(source=source):
-                result = ce.classify(self.move(path, source=source))
-                self.assertEqual((result.kind, result.moves), ("mixed", []))
-        # One source moves once.
-        copy = f"{ROOT}/{TOP}/2026-12-14_49100000002_5b7a7c0_copy/{IMAGE_NAMES[0]}"
-        twice = [*self.move(path), self.change("A", copy, blob="a" * 40)]
-        result = ce.classify(twice)
-        self.assertEqual((len(result.moves), [c.path for c in result.additions]), (1, [copy]))
+        self.assertEqual(ce.classify([root_level]).kind, "repository")
+        self.assertEqual(ce.classify([new, root_level]).kind, "mixed")
+        # Deleting a number folder at the root and adding the same files in evidence/ is new evidence next to a
+        # deletion, whatever the bytes: mixed.
+        deleted = self.change("D", f"{TOP}/{SUB}/README.md", blob="a" * 40)
+        self.assertEqual(ce.classify([deleted, self.change("A", f"{ROOT}/{TOP}/{SUB}/README.md", blob="a" * 40)]).kind,
+                         "mixed")
 
     def test_parse_raw_diff(self):
         out = (f":000000 100644 {'0' * 40} {'a' * 40} A\0{ROOT}/{TOP}/{SUB}/README.md\0"
@@ -611,17 +579,15 @@ class PullRequestTest(unittest.TestCase):
         self.assertTrue(report.ok)
         self.assertIn("removal procedure", report.notices[1])
 
-    def test_move_into_evidence(self):
-        changes = [*self.move(f"{ROOT}/{TOP}/{SUB}/README.md", blob="a" * 40),
-                   *self.move(f"{ROOT}/{TOP}/{SUB}/{IMAGE_NAMES[0]}", blob="b" * 40), self.change("M", "README.md")]
-        report = self.check(changes)
-        self.assertTrue(report.ok, report.errors)
-        self.assertIn("Repository PR: 1", report.notices[0])
-        self.assertIn("moves 2 evidence file(s) into evidence/ unchanged", report.notices[1])
-        # Changed bytes on the way are new evidence next to a deletion: mixed.
-        changed = [self.change("D", f"{TOP}/{SUB}/README.md", blob="a" * 40),
-                   self.change("A", f"{ROOT}/{TOP}/{SUB}/README.md", blob="c" * 40)]
-        self.assertIn("adds evidence (1 files) and changes other files (1)", errors(self.check(changed)))
+    def test_root_level_number_folder(self):
+        """A number folder at the repository root is not evidence: a PR that also adds evidence fails as mixed,
+        and so does one that moves evidence from the root into evidence/."""
+        root_level = self.change("A", f"{TOP}/{SUB}/{IMAGE_NAMES[0]}")
+        self.assertIn("evidence PRs and repository PRs are separate",
+                      errors(self.check([root_level, self.change("A", f"{ROOT}/{TOP}/{SUB}/README.md")])))
+        moved = [self.change("D", f"{TOP}/{SUB}/README.md", blob="a" * 40),
+                 self.change("A", f"{ROOT}/{TOP}/{SUB}/README.md", blob="a" * 40)]
+        self.assertIn("adds evidence (1 files) and changes other files (1)", errors(self.check(moved)))
 
     def test_mixed_and_modified(self):
         new, old = f"{ROOT}/{TOP}/{SUB}/README.md", f"{ROOT}/000180-pr/{SUB}/{IMAGE_NAMES[0]}"
