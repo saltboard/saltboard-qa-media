@@ -214,7 +214,7 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(p.branch, f"evidence/000186-pr/{p.subfolder}")
         self.assertEqual(p.artifact_name, f"qa-screenshots-{RUN_ID}")
         self.assertEqual(p.title(SOURCE), f"test(evidence): activities-de-pl-fr-en ({SOURCE}#186)")
-        self.assertTrue(ce.SUBFOLDER.fullmatch(p.subfolder) and ce.TOP_LEVEL.fullmatch(p.top))
+        self.assertTrue(ce.SUBFOLDER.fullmatch(p.subfolder) and ce.NUMBER_FOLDER.fullmatch(p.top))
         self.assertTrue(pe.BRANCH.fullmatch(p.branch))
         # The title passes the "PR title and commits" check of checks.yml, even at the longest description.
         title_check = re.compile(r"^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)"

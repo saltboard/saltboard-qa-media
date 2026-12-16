@@ -83,7 +83,8 @@ README = "README.md"
 EVIDENCE_ROOT = "evidence"
 
 _WORD = r"[a-z0-9]+(?:-[a-z0-9]+)*"
-TOP_LEVEL = re.compile(r"(?P<number>[0-9]{6})-(?P<kind>pr|issue)")
+# A number folder in evidence/.
+NUMBER_FOLDER = re.compile(r"(?P<number>[0-9]{6})-(?P<kind>pr|issue)")
 SUBFOLDER = re.compile(
     r"(?P<date>[0-9]{4}-[0-9]{2}-[0-9]{2})_(?P<run_id>[1-9][0-9]{0,19})_(?P<sha7>[0-9a-f]{7})"
     rf"_(?P<description>{_WORD})"
@@ -557,7 +558,7 @@ def is_evidence_path(path: str) -> bool:
 
 
 def _subfolder(top: str, name: str) -> Subfolder | None:
-    top_match = TOP_LEVEL.fullmatch(top)
+    top_match = NUMBER_FOLDER.fullmatch(top)
     sub_match = SUBFOLDER.fullmatch(name)
     if not top_match or not sub_match or int(top_match["number"]) == 0:
         return None
@@ -601,7 +602,7 @@ def check_evidence(
                          "<file>")
             continue
         _, top, name, _ = parts
-        if not TOP_LEVEL.fullmatch(top) or top.startswith("000000"):
+        if not NUMBER_FOLDER.fullmatch(top) or top.startswith("000000"):
             report.error(f"{show(top)}: folders in {EVIDENCE_ROOT}/ are NNNNNN-pr or NNNNNN-issue (6 digits, 000001 to "
                          "999999)")
             continue
@@ -626,7 +627,7 @@ def check_evidence(
         if len(match["description"]) > MAX_DESCRIPTION_LENGTH:
             report.error(f"{show(path)}: the description is longer than {MAX_DESCRIPTION_LENGTH} characters")
 
-    # New subfolders only; one top-level folder per number; one subfolder per run id.
+    # New subfolders only; one number folder per number; one subfolder per run id.
     base_evidence = [p.split("/") for p in base_paths if is_evidence_path(p)]
     base_subfolders = {"/".join(parts[:3]) for parts in base_evidence if len(parts) >= 4}
     kinds: dict[str, set[str]] = {}
@@ -637,7 +638,7 @@ def check_evidence(
             kinds.setdefault(sub.top[:6], set()).add(sub.kind)
             runs.setdefault(sub.run_id, set()).add(path)
     for top in {parts[1] for parts in base_evidence if len(parts) >= 3}:
-        if (match := TOP_LEVEL.fullmatch(top)) is not None:
+        if (match := NUMBER_FOLDER.fullmatch(top)) is not None:
             kinds.setdefault(match["number"], set()).add(match["kind"])
     for path, sub in subfolders.items():
         if path in base_subfolders:
@@ -646,7 +647,7 @@ def check_evidence(
         runs.setdefault(sub.run_id, set()).add(path)
     for number, number_kinds in sorted(kinds.items()):
         if len(number_kinds) > 1:
-            report.error(f"{number}: both {number}-pr and {number}-issue; one top-level folder per number")
+            report.error(f"{number}: both {number}-pr and {number}-issue; one number folder per number")
     for run_id, paths in sorted(runs.items()):
         if len(paths) > 1:
             report.error(f"run {run_id} has more than one subfolder: {', '.join(sorted(paths))}")
@@ -808,7 +809,7 @@ def _evidence_tail(path: str) -> str | None:
 
 def find_moves(changes: list[Change]) -> list[tuple[Change, Change]]:
     """Evidence moved into `evidence/` unchanged: a plain file deleted outside `evidence/` and a plain file added as
-    `evidence/<its last three parts>` (same top-level folder, subfolder and file name) with the same blob, so the
+    `evidence/<its last three parts>` (same number folder, subfolder and file name) with the same blob, so the
     bytes are identical. `git mv` of an evidence folder into `evidence/` gives exactly such pairs."""
     sources: dict[tuple[str, str], Change] = {}
     for change in changes:

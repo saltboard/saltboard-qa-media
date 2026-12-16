@@ -45,7 +45,7 @@ import check_evidence as ce  # this directory is on the path only from here on
 
 # Evidence branches: `evidence/<number folder>/<subfolder>`, named like the subfolder they add.
 BRANCH_PREFIX = "evidence/"
-BRANCH = re.compile(rf"{re.escape(BRANCH_PREFIX)}(?P<top>{ce.TOP_LEVEL.pattern})/(?P<sub>{ce.SUBFOLDER.pattern})")
+BRANCH = re.compile(rf"{re.escape(BRANCH_PREFIX)}(?P<top>{ce.NUMBER_FOLDER.pattern})/(?P<sub>{ce.SUBFOLDER.pattern})")
 # Evidence pull requests left unmerged for this many days are closed. Artifacts are kept longer (30 days), so checks
 # that run again before that still find them.
 STALE_DAYS = 14
@@ -247,7 +247,7 @@ class Plan:
         if (not isinstance(self.settings, dict) or set(self.settings) != set(SETTINGS_KEYS)
                 or validate_settings(self.settings) != (self.settings, [])):
             problems.append("settings")
-        if not problems and not (ce.TOP_LEVEL.fullmatch(self.top) and ce.SUBFOLDER.fullmatch(self.subfolder)
+        if not problems and not (ce.NUMBER_FOLDER.fullmatch(self.top) and ce.SUBFOLDER.fullmatch(self.subfolder)
                                  and BRANCH.fullmatch(self.branch)):
             problems.append("folder names")
         if problems:

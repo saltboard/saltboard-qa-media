@@ -265,9 +265,9 @@ class NameTest(unittest.TestCase):
 
     def test_folder_names(self):
         for name in ("000182-pr", "000183-issue", "999999-pr"):
-            self.assertTrue(ce.TOP_LEVEL.fullmatch(name), name)
+            self.assertTrue(ce.NUMBER_FOLDER.fullmatch(name), name)
         for name in ("182-pr", "000182-PR", "000182-pull", "0000182-pr", "000182-pr-today", "000182_pr"):
-            self.assertFalse(ce.TOP_LEVEL.fullmatch(name), name)
+            self.assertFalse(ce.NUMBER_FOLDER.fullmatch(name), name)
         for name in (SUB, "2026-12-20_49200000003_a1b2c3d_rings-200", "2026-12-13_1_0000000_x"):
             self.assertTrue(ce.SUBFOLDER.fullmatch(name), name)
         for name in (
