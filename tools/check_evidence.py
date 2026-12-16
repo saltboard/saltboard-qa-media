@@ -11,10 +11,9 @@ and by the job that publishes evidence, so the rules exist once. Commands:
   is for, as JSON, from the event.
 - `pull-request --base REV --head REV`: classifies the changes of a pull request (merge base of `REV`s to `--head`)
   as an evidence PR or a repository PR, fails a PR that mixes both and validates the evidence of an evidence PR.
-- `directory --root DIR`: validates the evidence below `DIR` (laid out like the repository, so below
-  `DIR/evidence/`) as new evidence, for the publish job before it pushes anything. `--base-tree-json FILE` takes the
-  repository's tree (`GET
-  /repos/{media}/git/trees/main?recursive=1`) so subfolders and run ids already on `main` are refused too.
+- `directory --root DIR`: validates the evidence below `DIR` (laid out like the repository, so in `DIR/evidence/`)
+  as new evidence, for the publish job before it pushes anything. `--base-tree-json FILE` takes the repository's
+  tree (`GET /repos/{media}/git/trees/main?recursive=1`) so subfolders and run ids already on `main` are refused too.
 - `artifacts --base REV --head REV --directory DIR --output FILE`: for an evidence PR, downloads the artifact of the
   run named by each new subfolder into `DIR` and writes one `RUN_ID=PATH` line per run to `FILE`. The run must be a
   run of this repository's Publish evidence workflow (`.github/workflows/publish-evidence.yml`) started on `main`,
