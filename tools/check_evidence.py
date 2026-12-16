@@ -798,23 +798,22 @@ class Classification:
     moves: list[tuple[Change, Change]] = dataclasses.field(default_factory=list)
 
 
-def _evidence_tail(path: str) -> str | None:
-    """`NNNNNN-<pr|issue>/<subfolder>/<file>`, the last three parts of `path` when they name an evidence file."""
+def _is_root_evidence(path: str) -> bool:
+    """Whether `path` is an evidence file in a number folder at the repository root,
+    `NNNNNN-<pr|issue>/<subfolder>/<file>`: the only place evidence moves into `evidence/` from."""
     parts = path.split("/")
-    if len(parts) < 3 or _subfolder(parts[-3], parts[-2]) is None:
-        return None
-    return "/".join(parts[-3:]) if parts[-1] == README or IMAGE.fullmatch(parts[-1]) else None
+    return (len(parts) == 3 and _subfolder(parts[0], parts[1]) is not None
+            and (parts[2] == README or IMAGE.fullmatch(parts[2]) is not None))
 
 
 def find_moves(changes: list[Change]) -> list[tuple[Change, Change]]:
-    """Evidence moved into `evidence/` unchanged: a plain file deleted outside `evidence/` and a plain file added as
-    `evidence/<its last three parts>` (same number folder, subfolder and file name) with the same blob, so the
-    bytes are identical. `git mv` of an evidence folder into `evidence/` gives exactly such pairs."""
+    """Evidence moved into `evidence/` unchanged: a plain file deleted from a number folder at the repository root
+    and a plain file added as `evidence/<the same path>` (same number folder, subfolder and file name) with the same
+    blob, so the bytes are identical. `git mv` of such a folder into `evidence/` gives exactly these pairs."""
     sources: dict[tuple[str, str], Change] = {}
     for change in changes:
-        if (change.status == "D" and change.old_mode == "100644" and not is_evidence_path(change.path)
-                and (tail := _evidence_tail(change.path)) is not None):
-            sources.setdefault((tail, change.old_blob), change)
+        if change.status == "D" and change.old_mode == "100644" and _is_root_evidence(change.path):
+            sources.setdefault((change.path, change.old_blob), change)
     moves = []
     for change in changes:
         if change.status != "A" or change.mode != "100644" or evidence_subfolder(change.path) is None:

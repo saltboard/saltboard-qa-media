@@ -552,8 +552,13 @@ class PullRequestTest(unittest.TestCase):
             with self.subTest(pair=pair):
                 result = ce.classify(pair)
                 self.assertEqual((result.moves, result.additions), ([], [pair[1]]))
-        # A source deeper in the tree moves too; one source moves once.
-        self.assertEqual(len(ce.classify(self.move(path, source=f"old/{old}")).moves), 1)
+        # Only a number folder at the repository root moves: a source deeper in the tree, which a repository PR
+        # could have added there without any validation, is not a move but new evidence next to a deletion.
+        for source in (f"old/{old}", f"{ROOT}/x/{old}", f"docs/{ROOT}/{old}"):
+            with self.subTest(source=source):
+                result = ce.classify(self.move(path, source=source))
+                self.assertEqual((result.kind, result.moves), ("mixed", []))
+        # One source moves once.
         copy = f"{ROOT}/{TOP}/2026-12-14_49100000002_5b7a7c0_copy/{IMAGE_NAMES[0]}"
         twice = [*self.move(path), self.change("A", copy, blob="a" * 40)]
         result = ce.classify(twice)
