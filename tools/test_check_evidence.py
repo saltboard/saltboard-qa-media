@@ -502,10 +502,8 @@ class EvidenceTest(unittest.TestCase):
 
 class PullRequestTest(unittest.TestCase):
     @staticmethod
-    def change(status, path, mode="100644", blob="0" * 40):
-        if status == "D":
-            return ce.Change(status, path, "000000", "0" * 40, mode, blob)
-        return ce.Change(status, path, mode, blob, "000000" if status == "A" else mode, "0" * 40)
+    def change(status, path, mode="100644"):
+        return ce.Change(status, path, "000000" if status == "D" else mode, "0" * 40)
 
     def test_classify(self):
         new = self.change("A", f"{ROOT}/{TOP}/{SUB}/README.md")
@@ -527,17 +525,16 @@ class PullRequestTest(unittest.TestCase):
         self.assertEqual(ce.classify([root_level]).kind, "repository")
         self.assertEqual(ce.classify([new, root_level]).kind, "mixed")
         # Deleting a number folder at the root and adding the same files in evidence/ is new evidence next to a
-        # deletion, whatever the bytes: mixed.
-        deleted = self.change("D", f"{TOP}/{SUB}/README.md", blob="a" * 40)
-        self.assertEqual(ce.classify([deleted, self.change("A", f"{ROOT}/{TOP}/{SUB}/README.md", blob="a" * 40)]).kind,
-                         "mixed")
+        # deletion: mixed.
+        deleted = self.change("D", f"{TOP}/{SUB}/README.md")
+        self.assertEqual(ce.classify([deleted, self.change("A", f"{ROOT}/{TOP}/{SUB}/README.md")]).kind, "mixed")
 
     def test_parse_raw_diff(self):
         out = (f":000000 100644 {'0' * 40} {'a' * 40} A\0{ROOT}/{TOP}/{SUB}/README.md\0"
                f":100644 000000 {'b' * 40} {'0' * 40} D\0odd\nname\0").encode()
         self.assertEqual(ce.parse_raw_diff(out), [
-            ce.Change("A", f"{ROOT}/{TOP}/{SUB}/README.md", "100644", "a" * 40, "000000", "0" * 40),
-            ce.Change("D", "odd\nname", "000000", "0" * 40, "100644", "b" * 40),
+            ce.Change("A", f"{ROOT}/{TOP}/{SUB}/README.md", "100644", "a" * 40),
+            ce.Change("D", "odd\nname", "000000", "0" * 40),
         ])
         self.assertEqual(ce.parse_raw_diff(b""), [])
 
@@ -585,8 +582,7 @@ class PullRequestTest(unittest.TestCase):
         root_level = self.change("A", f"{TOP}/{SUB}/{IMAGE_NAMES[0]}")
         self.assertIn("evidence PRs and repository PRs are separate",
                       errors(self.check([root_level, self.change("A", f"{ROOT}/{TOP}/{SUB}/README.md")])))
-        moved = [self.change("D", f"{TOP}/{SUB}/README.md", blob="a" * 40),
-                 self.change("A", f"{ROOT}/{TOP}/{SUB}/README.md", blob="a" * 40)]
+        moved = [self.change("D", f"{TOP}/{SUB}/README.md"), self.change("A", f"{ROOT}/{TOP}/{SUB}/README.md")]
         self.assertIn("adds evidence (1 files) and changes other files (1)", errors(self.check(moved)))
 
     def test_mixed_and_modified(self):

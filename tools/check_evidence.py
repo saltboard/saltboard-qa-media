@@ -774,15 +774,12 @@ def _check_subfolder(
 
 @dataclasses.dataclass(frozen=True)
 class Change:
-    """One changed path of a pull request, from `git diff --raw`: status A, D, M or T, the new mode and blob, and
-    the old ones (a deleted file has only old ones, an added file only new ones)."""
+    """One changed path of a pull request, from `git diff --raw`: status A, D, M or T and the new mode and blob."""
 
     status: str
     path: str
     mode: str
     blob: str
-    old_mode: str = "000000"
-    old_blob: str = "0" * 40
 
 
 @dataclasses.dataclass
@@ -833,9 +830,9 @@ def parse_raw_diff(out: bytes) -> list[Change]:
     changes = []
     i = 0
     while i + 1 < len(fields) and fields[i]:
-        old_mode, new_mode, old_blob, new_blob, status = fields[i].decode("ascii").lstrip(":").split(" ")
+        _, new_mode, _, new_blob, status = fields[i].decode("ascii").lstrip(":").split(" ")
         path = fields[i + 1].decode("utf-8", "surrogateescape")
-        changes.append(Change(status[:1], path, new_mode, new_blob, old_mode, old_blob))
+        changes.append(Change(status[:1], path, new_mode, new_blob))
         i += 2
     return changes
 
