@@ -7,13 +7,13 @@ It holds every rule for evidence (folder and file names, PNG structure and metad
 repository size budget) and is used by the required check ("Evidence structure" in `.github/workflows/checks.yml`)
 and by the job that publishes evidence, so the rules exist once. Commands:
 
-- `pull-info --output FILE`: writes the number, title, base and head of the pull request a check run is for, as
-  JSON. On `pull_request` they come from the event; on `workflow_dispatch` (input `number`) from the REST API, and
-  the pull request's head must be the commit of the run.
+- `pull-info --output FILE`: writes the number, title, base and head of the pull request a `pull_request` check run
+  is for, as JSON, from the event.
 - `pull-request --base REV --head REV`: classifies the changes of a pull request (merge base of `REV`s to `--head`)
   as an evidence PR or a repository PR, fails a PR that mixes both and validates the evidence of an evidence PR.
-- `directory --root DIR`: validates the evidence below `DIR` (laid out like the repository) as new evidence, for
-  the publish job before it pushes anything. `--base-tree-json FILE` takes the repository's tree (`GET
+- `directory --root DIR`: validates the evidence below `DIR` (laid out like the repository, so below
+  `DIR/evidence/`) as new evidence, for the publish job before it pushes anything. `--base-tree-json FILE` takes the
+  repository's tree (`GET
   /repos/{media}/git/trees/main?recursive=1`) so subfolders and run ids already on `main` are refused too.
 - `artifacts --base REV --head REV --directory DIR --output FILE`: for an evidence PR, downloads the artifact of the
   run named by each new subfolder into `DIR` and writes one `RUN_ID=PATH` line per run to `FILE`. The run must be a
@@ -79,6 +79,8 @@ ARTIFACT_PREFIX = "qa-screenshots-"
 
 API_URL = "https://api.github.com"
 README = "README.md"
+# The one top-level folder that holds all evidence: evidence/NNNNNN-<pr|issue>/<subfolder>/<file>.
+EVIDENCE_ROOT = "evidence"
 
 _WORD = r"[a-z0-9]+(?:-[a-z0-9]+)*"
 TOP_LEVEL = re.compile(r"(?P<number>[0-9]{6})-(?P<kind>pr|issue)")
@@ -262,7 +264,7 @@ def _check_pixels(compressed: bytes, width: int, height: int, depth: int, colour
 
 @dataclasses.dataclass(frozen=True)
 class Subfolder:
-    """One evidence subfolder `NNNNNN-<pr|issue>/YYYY-MM-DD_<run id>_<sha7>_<description>`."""
+    """One evidence subfolder `evidence/NNNNNN-<pr|issue>/YYYY-MM-DD_<run id>_<sha7>_<description>`."""
 
     top: str
     name: str
@@ -273,7 +275,7 @@ class Subfolder:
 
     @property
     def path(self) -> str:
-        return f"{self.top}/{self.name}"
+        return f"{EVIDENCE_ROOT}/{self.top}/{self.name}"
 
 
 def parse_hashes(readme: str) -> tuple[dict[str, str], list[str]]:
@@ -550,8 +552,8 @@ class AddedFile:
 
 
 def is_evidence_path(path: str) -> bool:
-    """Evidence lives in top-level folders whose names start with a digit; no repository file does."""
-    return path[:1].isascii() and path[:1].isdigit()
+    """Evidence lives below the top-level folder `evidence/`, and nothing else does."""
+    return path == EVIDENCE_ROOT or path.startswith(f"{EVIDENCE_ROOT}/")
 
 
 def _subfolder(top: str, name: str) -> Subfolder | None:
@@ -560,6 +562,14 @@ def _subfolder(top: str, name: str) -> Subfolder | None:
     if not top_match or not sub_match or int(top_match["number"]) == 0:
         return None
     return Subfolder(top, name, int(top_match["number"]), top_match["kind"], sub_match["run_id"], sub_match["sha7"])
+
+
+def evidence_subfolder(path: str) -> Subfolder | None:
+    """The subfolder of an evidence file `evidence/NNNNNN-<pr|issue>/<subfolder>/<file>` with valid folder names."""
+    parts = path.split("/")
+    if len(parts) != 4 or parts[0] != EVIDENCE_ROOT:
+        return None
+    return _subfolder(parts[1], parts[2])
 
 
 def check_evidence(
@@ -586,12 +596,14 @@ def check_evidence(
     subfolders: dict[str, Subfolder] = {}
     for file in added:
         parts = file.path.split("/")
-        if len(parts) != 3:
-            report.error(f"{show(file.path)}: evidence files live in NNNNNN-<pr|issue>/<subfolder>/<file>")
+        if len(parts) != 4 or parts[0] != EVIDENCE_ROOT:
+            report.error(f"{show(file.path)}: evidence files live in {EVIDENCE_ROOT}/NNNNNN-<pr|issue>/<subfolder>/"
+                         "<file>")
             continue
-        top, name, _ = parts
+        _, top, name, _ = parts
         if not TOP_LEVEL.fullmatch(top) or top.startswith("000000"):
-            report.error(f"{show(top)}: top-level folders are NNNNNN-pr or NNNNNN-issue (6 digits, 000001 to 999999)")
+            report.error(f"{show(top)}: folders in {EVIDENCE_ROOT}/ are NNNNNN-pr or NNNNNN-issue (6 digits, 000001 to "
+                         "999999)")
             continue
         sub = _subfolder(top, name)
         if sub is None:
@@ -615,15 +627,16 @@ def check_evidence(
             report.error(f"{show(path)}: the description is longer than {MAX_DESCRIPTION_LENGTH} characters")
 
     # New subfolders only; one top-level folder per number; one subfolder per run id.
-    base_subfolders = {"/".join(p.split("/")[:2]) for p in base_paths if is_evidence_path(p) and p.count("/") >= 2}
+    base_evidence = [p.split("/") for p in base_paths if is_evidence_path(p)]
+    base_subfolders = {"/".join(parts[:3]) for parts in base_evidence if len(parts) >= 4}
     kinds: dict[str, set[str]] = {}
     runs: dict[str, set[str]] = {}
     for path in base_subfolders:
-        top, _, name = path.partition("/")
+        _, top, name = path.split("/")
         if (sub := _subfolder(top, name)) is not None:
             kinds.setdefault(sub.top[:6], set()).add(sub.kind)
             runs.setdefault(sub.run_id, set()).add(path)
-    for top in {p.split("/")[0] for p in base_paths if is_evidence_path(p)}:
+    for top in {parts[1] for parts in base_evidence if len(parts) >= 3}:
         if (match := TOP_LEVEL.fullmatch(top)) is not None:
             kinds.setdefault(match["number"], set()).add(match["kind"])
     for path, sub in subfolders.items():
@@ -761,39 +774,74 @@ def _check_subfolder(
 
 @dataclasses.dataclass(frozen=True)
 class Change:
-    """One changed path of a pull request, from `git diff --raw`: status A, D, M or T and the new mode and blob."""
+    """One changed path of a pull request, from `git diff --raw`: status A, D, M or T, the new mode and blob, and
+    the old ones (a deleted file has only old ones, an added file only new ones)."""
 
     status: str
     path: str
     mode: str
     blob: str
+    old_mode: str = "000000"
+    old_blob: str = "0" * 40
 
 
 @dataclasses.dataclass
 class Classification:
-    """The kind of a pull request: `evidence`, `repository` or `mixed`, with the changes behind it."""
+    """The kind of a pull request: `evidence`, `repository` or `mixed`, with the changes behind it. `moves` pairs
+    each deleted file outside `evidence/` with the byte-identical file it moved to inside it."""
 
     kind: str
     additions: list[Change]
     removals: list[Change]
     others: list[Change]
     modified_evidence: list[Change]
+    moves: list[tuple[Change, Change]] = dataclasses.field(default_factory=list)
+
+
+def _evidence_tail(path: str) -> str | None:
+    """`NNNNNN-<pr|issue>/<subfolder>/<file>`, the last three parts of `path` when they name an evidence file."""
+    parts = path.split("/")
+    if len(parts) < 3 or _subfolder(parts[-3], parts[-2]) is None:
+        return None
+    return "/".join(parts[-3:]) if parts[-1] == README or IMAGE.fullmatch(parts[-1]) else None
+
+
+def find_moves(changes: list[Change]) -> list[tuple[Change, Change]]:
+    """Evidence moved into `evidence/` unchanged: a plain file deleted outside `evidence/` and a plain file added as
+    `evidence/<its last three parts>` (same top-level folder, subfolder and file name) with the same blob, so the
+    bytes are identical. `git mv` of an evidence folder into `evidence/` gives exactly such pairs."""
+    sources: dict[tuple[str, str], Change] = {}
+    for change in changes:
+        if (change.status == "D" and change.old_mode == "100644" and not is_evidence_path(change.path)
+                and (tail := _evidence_tail(change.path)) is not None):
+            sources.setdefault((tail, change.old_blob), change)
+    moves = []
+    for change in changes:
+        if change.status != "A" or change.mode != "100644" or evidence_subfolder(change.path) is None:
+            continue
+        source = sources.pop((change.path.split("/", 1)[1], change.blob), None)
+        if source is not None:
+            moves.append((source, change))
+    return moves
 
 
 def classify(changes: list[Change]) -> Classification:
     """Evidence PRs only add evidence files; repository PRs change anything else, which includes deleting evidence
-    already on main (the removal procedure). A PR with both is `mixed`. Evidence on main is never changed in place."""
-    additions = [c for c in changes if is_evidence_path(c.path) and c.status == "A"]
+    already on main (the removal procedure) and moving evidence into `evidence/` unchanged (find_moves). A PR with
+    both is `mixed`. Evidence on main is never changed in place."""
+    moves = find_moves(changes)
+    moved = {id(change) for pair in moves for change in pair}
+    additions = [c for c in changes if is_evidence_path(c.path) and c.status == "A" and id(c) not in moved]
     removals = [c for c in changes if is_evidence_path(c.path) and c.status == "D"]
     modified = [c for c in changes if is_evidence_path(c.path) and c.status not in ("A", "D")]
-    others = [c for c in changes if not is_evidence_path(c.path)]
-    if additions and (removals or others or modified):
+    others = [c for c in changes if not is_evidence_path(c.path) and id(c) not in moved]
+    if additions and (removals or others or modified or moves):
         kind = "mixed"
     elif additions:
         kind = "evidence"
     else:
         kind = "repository"
-    return Classification(kind, additions, removals, others, modified)
+    return Classification(kind, additions, removals, others, modified, moves)
 
 
 def git(repo: pathlib.Path, *args: str) -> bytes:
@@ -816,9 +864,9 @@ def parse_raw_diff(out: bytes) -> list[Change]:
     changes = []
     i = 0
     while i + 1 < len(fields) and fields[i]:
-        _, new_mode, _, new_blob, status = fields[i].decode("ascii").lstrip(":").split(" ")
+        old_mode, new_mode, old_blob, new_blob, status = fields[i].decode("ascii").lstrip(":").split(" ")
         path = fields[i + 1].decode("utf-8", "surrogateescape")
-        changes.append(Change(status[:1], path, new_mode, new_blob))
+        changes.append(Change(status[:1], path, new_mode, new_blob, old_mode, old_blob))
         i += 2
     return changes
 
@@ -854,7 +902,7 @@ def check_pull_request(
     if result.kind == "mixed":
         report = Report()
         report.error(f"this pull request adds evidence ({len(result.additions)} files) and changes other files "
-                     f"({len(result.removals) + len(result.others)}); evidence PRs and repository PRs are separate")
+                     f"({len(changes) - len(result.additions)}); evidence PRs and repository PRs are separate")
         return report
     if result.kind == "repository":
         report = Report()
@@ -862,6 +910,9 @@ def check_pull_request(
         if result.removals:
             report.notice(f"It deletes {len(result.removals)} evidence file(s) from main (removal procedure); a "
                           "maintainer reviews and merges it.")
+        if result.moves:
+            report.notice(f"It moves {len(result.moves)} evidence file(s) into {EVIDENCE_ROOT}/ unchanged (same "
+                          "bytes, folder and file names); a maintainer reviews and merges it and updates links.")
         return report
 
     def reader(blob: str) -> Callable[[], bytes]:
@@ -898,11 +949,7 @@ def fetch_artifacts(
     result = classify(changed_paths(repo, base, head))
     if result.kind != "evidence" or result.modified_evidence:
         return {}
-    run_ids = set()
-    for change in result.additions:
-        parts = change.path.split("/")
-        if len(parts) == 3 and (sub := _subfolder(parts[0], parts[1])) is not None:
-            run_ids.add(sub.run_id)
+    run_ids = {sub.run_id for change in result.additions if (sub := evidence_subfolder(change.path)) is not None}
     found = {}
     for run_id in sorted(run_ids):
         commit = github.publish_run(media, run_id)["head_sha"]
@@ -934,7 +981,7 @@ def check_directory(
         if stat.S_ISDIR(mode):
             continue
         if not is_evidence_path(relative):
-            report.error(f"{show(relative)} is outside the evidence folders")
+            report.error(f"{show(relative)} is outside {EVIDENCE_ROOT}/")
             continue
         added.append(AddedFile(relative, path.lstat().st_size, stat.S_ISREG(mode), path.read_bytes))
     if not report.ok:
@@ -953,25 +1000,11 @@ def base_paths_from_tree(path: pathlib.Path) -> set[str]:
     return {entry["path"] for entry in tree["tree"] if entry.get("type") == "blob"}
 
 
-def pull_info(github: GitHub, media: str, event_name: str, event_path: pathlib.Path, run_sha: str) -> dict:
-    """The number, title, base and head of the pull request a check run is for."""
-    event = json.loads(event_path.read_text(encoding="utf-8"))
-    if event_name == "pull_request":
-        pull = event["pull_request"]
-    elif event_name == "workflow_dispatch":
-        number = str(event.get("inputs", {}).get("number", ""))
-        if not PULL_NUMBER.fullmatch(number):
-            raise CheckError("the input number must be a pull request number (1 to 999999)")
-        pull = github.pull(media, int(number))
-        if pull.get("state") != "open":
-            raise CheckError(f"pull request #{number} is not open")
-        if pull["base"]["repo"]["full_name"] != media or pull["base"]["ref"] != "main":
-            raise CheckError(f"pull request #{number} does not target main of {media}")
-        if pull["head"]["sha"] != run_sha:
-            raise CheckError(f"the head of pull request #{number} is {pull['head']['sha']}, not the commit of this run "
-                             f"({run_sha}); start the run on the pull request's branch after its last push")
-    else:
-        raise CheckError(f"unsupported event {show(event_name)}")
+def pull_info(event_name: str, event_path: pathlib.Path) -> dict:
+    """The number, title, base and head of the pull request a `pull_request` check run is for, from its event."""
+    if event_name != "pull_request":
+        raise CheckError(f"unsupported event {show(event_name)}; the checks run on pull_request only")
+    pull = json.loads(event_path.read_text(encoding="utf-8"))["pull_request"]
     info = {"number": pull["number"], "title": pull["title"], "base": pull["base"]["sha"], "head": pull["head"]["sha"]}
     for key in ("base", "head"):
         if not FULL_SHA.fullmatch(str(info[key])):
@@ -1047,8 +1080,8 @@ def _indent(line: str) -> int:
 
 
 def workflow_files(root: pathlib.Path) -> list[pathlib.Path]:
-    """Every workflow (`.github/workflows/*.yml`) and every local action (`action.yml` anywhere outside `.git` and the
-    evidence folders, which hold only images and README.md files)."""
+    """Every workflow (`.github/workflows/*.yml`) and every local action (`action.yml` anywhere outside `.git` and
+    `evidence/`, which holds only images and README.md files)."""
     workflows = root / ".github" / "workflows"
     files = set()
     if workflows.is_dir():
@@ -1056,7 +1089,7 @@ def workflow_files(root: pathlib.Path) -> list[pathlib.Path]:
     for directory, subdirectories, names in os.walk(root):
         here = pathlib.Path(directory)
         if here == root:
-            subdirectories[:] = [d for d in subdirectories if d != ".git" and not is_evidence_path(d)]
+            subdirectories[:] = [d for d in subdirectories if d not in (".git", EVIDENCE_ROOT)]
         files.update(here / name for name in names if name in ("action.yml", "action.yaml"))
     return sorted(files)
 
@@ -1119,9 +1152,8 @@ def main(argv: list[str] | None = None) -> int:
             source, media = _repositories()
             github = GitHub(os.environ.get("GITHUB_TOKEN") or None)
             if args.command == "pull-info":
-                event_path = pathlib.Path(os.environ.get("GITHUB_EVENT_PATH", ""))
-                result = pull_info(github, media, os.environ.get("GITHUB_EVENT_NAME", ""), event_path,
-                                   os.environ.get("GITHUB_SHA", ""))
+                result = pull_info(os.environ.get("GITHUB_EVENT_NAME", ""),
+                                   pathlib.Path(os.environ.get("GITHUB_EVENT_PATH", "")))
                 args.output.write_text(json.dumps(result), encoding="utf-8")
                 print(f"Pull request #{result['number']}: base {result['base']}, head {result['head']}.")
                 return 0

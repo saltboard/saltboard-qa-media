@@ -40,7 +40,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import check_evidence as ce  # this directory is on the path only from here on
 
-# Evidence branches: `evidence/<top-level folder>/<subfolder>`.
+# Evidence branches: `evidence/<number folder>/<subfolder>`, named like the subfolder they add.
 BRANCH_PREFIX = "evidence/"
 BRANCH = re.compile(rf"{re.escape(BRANCH_PREFIX)}(?P<top>{ce.TOP_LEVEL.pattern})/(?P<sub>{ce.SUBFOLDER.pattern})")
 # Evidence pull requests left unmerged for this many days are closed. Artifacts are kept longer (30 days), so checks
@@ -186,11 +186,11 @@ class Plan:
 
     @property
     def path(self) -> str:
-        return f"{self.top}/{self.subfolder}"
+        return f"{ce.EVIDENCE_ROOT}/{self.top}/{self.subfolder}"
 
     @property
     def branch(self) -> str:
-        return f"{BRANCH_PREFIX}{self.path}"
+        return f"{BRANCH_PREFIX}{self.top}/{self.subfolder}"
 
     @property
     def artifact_name(self) -> str:
@@ -552,7 +552,7 @@ def prepare(work: pathlib.Path, plan: Plan, github: ce.GitHub, source: str, medi
     artifact = github.run_artifact(media, plan.run_id)
     work.mkdir(parents=True, exist_ok=True)
     images = read_artifact(github.download_artifact(media, artifact, work / "artifact.zip"), plan)
-    folder = work / "root" / plan.top / plan.subfolder
+    folder = work / "root" / plan.path
     folder.mkdir(parents=True)
     for name, data in images.items():
         (folder / name).write_bytes(data)
@@ -578,7 +578,7 @@ def push(work: pathlib.Path, plan: Plan, github: ce.GitHub, source: str, media: 
     base = json.loads((work / "base.json").read_text(encoding="utf-8"))
     if not all(ce.FULL_SHA.fullmatch(str(base.get(key, ""))) for key in ("commit", "tree")):
         raise ce.CheckError("base.json holds no commit and tree")
-    folder = work / "root" / plan.top / plan.subfolder
+    folder = work / "root" / plan.path
     files = {f"{plan.path}/{path.name}": path.read_bytes() for path in sorted(folder.iterdir())
              if path.is_file() and not path.is_symlink()}
     images = {path: data for path, data in files.items() if ce.IMAGE.fullmatch(path.rsplit("/", 1)[1])}

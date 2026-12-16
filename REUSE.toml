@@ -14,10 +14,10 @@ path = "**/*.md"
 SPDX-FileCopyrightText = "2026 Bartłomiej Krukowski and the Saltboard contributors"
 SPDX-License-Identifier = "Apache-2.0"
 
-# Evidence folders (NNNNNN-pr/, NNNNNN-issue/; REUSE globs know only * and **): the rendered PNGs and the
-# README.md the publish workflow writes next to them.
+# Evidence (evidence/NNNNNN-<pr|issue>/<subfolder>/): the rendered PNGs and the README.md the publish workflow
+# writes next to them.
 [[annotations]]
-path = ["*-pr/**", "*-issue/**"]
+path = "evidence/**"
 precedence = "override"
 SPDX-FileCopyrightText = "2026 Bartłomiej Krukowski and the Saltboard contributors"
 SPDX-License-Identifier = "Apache-2.0"

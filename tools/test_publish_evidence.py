@@ -195,6 +195,7 @@ class PlanTest(unittest.TestCase):
         p = plan()
         self.assertEqual(p.top, "000186-pr")
         self.assertEqual(p.subfolder, f"2026-12-20_{RUN_ID}_e89bdb3_activities-de-pl-fr-en")
+        self.assertEqual(p.path, f"evidence/000186-pr/{p.subfolder}")
         self.assertEqual(p.branch, f"evidence/000186-pr/{p.subfolder}")
         self.assertEqual(p.artifact_name, f"qa-screenshots-{RUN_ID}")
         self.assertEqual(p.title(SOURCE), f"test(evidence): activities-de-pl-fr-en ({SOURCE}#186)")
@@ -408,7 +409,7 @@ class PushTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.work = pathlib.Path(self.tmp.name)
         self.plan = plan()
-        folder = self.work / "root" / self.plan.top / self.plan.subfolder
+        folder = self.work / "root" / "evidence" / self.plan.top / self.plan.subfolder
         folder.mkdir(parents=True)
         self.images = {name: png(seed=i) for i, name in enumerate(image_names(2))}
         for name, data in self.images.items():
@@ -468,7 +469,7 @@ class PushTest(unittest.TestCase):
             pe.push(self.work, self.plan, github, SOURCE, MEDIA)
 
     def test_extra_file(self):
-        (self.work / "root" / self.plan.top / self.plan.subfolder / "notes.md").write_text("x")
+        (self.work / "root" / self.plan.path / "notes.md").write_text("x")
         with self.assertRaisesRegex(ce.CheckError, "one README.md only"):
             pe.push(self.work, self.plan, FakeGitHub(), SOURCE, MEDIA)
 
@@ -501,7 +502,7 @@ class PrepareTest(unittest.TestCase):
             work = pathlib.Path(tmp) / "evidence"
             pe.prepare(work, plan(), github, SOURCE, MEDIA)
             root = work / "root"
-            folder = root / plan().top / plan().subfolder
+            folder = root / "evidence" / plan().top / plan().subfolder
             self.assertEqual(sorted(p.name for p in folder.iterdir()), sorted([*images, "README.md"]))
             self.assertEqual(json.loads((work / "base.json").read_text()), {"commit": "1" * 40, "tree": "2" * 40})
             report = ce.check_directory(root, ce.base_paths_from_tree(work / "base-tree.json"),
