@@ -59,8 +59,8 @@ CHECKS_WORKFLOW = ".github/workflows/checks.yml"
 # The statuses of a run that waits for approval; `action_required` may also show as its conclusion.
 AWAITING_APPROVAL = ("action_required", "waiting")
 # How a maintainer starts a waiting run by hand.
-APPROVE_BY_HAND = ("a maintainer approves it on the pull request (\"Approve and run\", or \"Approve workflows to "
-                   "run\" in its checks)")
+APPROVE_BY_HAND = ("a maintainer approves the Checks run on the pull request (\"Approve and run\", or \"Approve "
+                   "workflows to run\" in its checks)")
 
 # The render settings, in the order of android/docs/qa-screenshots.md.
 SETTINGS_KEYS = ("screen", "data_set", "state", "app_settings", "languages", "system")
@@ -630,6 +630,9 @@ def approve_checks(github: ce.GitHub, media: str, branch: str, head: str, sleep=
         if not awaits_approval(run) or not isinstance(run_id, int):
             continue
         status, _ = github.send("POST", f"repos/{media}/actions/runs/{run_id}/approve")
+        if status == 403:
+            return False, (f"GitHub refused this job's token (GITHUB_TOKEN) the approval of Checks run {run_id} "
+                           f"(HTTP 403); {APPROVE_BY_HAND}.")
         if status not in (201, 204):
             return False, f"Approving Checks run {run_id} answered HTTP {status}; {APPROVE_BY_HAND}."
         approved.append(str(run_id))

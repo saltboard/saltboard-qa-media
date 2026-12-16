@@ -7,9 +7,12 @@ source commits and a fake REST API that records the calls."""
 from __future__ import annotations
 
 import base64
+import contextlib
 import datetime
 import hashlib
+import io
 import json
+import os
 import pathlib
 import re
 import subprocess
@@ -18,6 +21,7 @@ import unittest
 import urllib.parse
 import zipfile
 from typing import ClassVar
+from unittest import mock
 
 import check_evidence as ce
 import publish_evidence as pe
@@ -565,8 +569,30 @@ class ApproveChecksTest(unittest.TestCase):
                                      ("POST", r".*/approve"): (403, {})})
         ok, message = pe.approve_checks(github, MEDIA, self.BRANCH, self.HEAD, lambda _: None, 3)
         self.assertEqual(ok, False)
-        self.assertIn("Approving Checks run 77 answered HTTP 403", message)
-        self.assertIn("a maintainer approves it", message)
+        self.assertIn("GitHub refused this job's token (GITHUB_TOKEN) the approval of Checks run 77 (HTTP 403)",
+                      message)
+        self.assertIn("a maintainer approves the Checks run on the pull request (\"Approve and run\"", message)
+        github = FakeGitHub(answers={("GET", r".*/actions/runs\?.*"): (200, {"workflow_runs": [self.own()]}),
+                                     ("POST", r".*/approve"): (500, {})})
+        ok, message = pe.approve_checks(github, MEDIA, self.BRANCH, self.HEAD, lambda _: None, 3)
+        self.assertEqual(ok, False)
+        self.assertIn("Approving Checks run 77 answered HTTP 500", message)
+
+    def test_push_warns_and_succeeds_when_the_checks_wait(self):
+        """A run whose checks cannot be approved still succeeds: it warns, and the summary says what to do."""
+        message = "GitHub refused this job's token (GITHUB_TOKEN) the approval of Checks run 77 (HTTP 403); x."
+        with tempfile.TemporaryDirectory() as tmp:
+            summary = pathlib.Path(tmp, "summary.md")
+            env = {**CONTEXT, "PLAN": plan().to_json(), "SOURCE_REPOSITORY": SOURCE, "MEDIA_REPOSITORY": MEDIA,
+                   "GITHUB_STEP_SUMMARY": str(summary), "GITHUB_ACTIONS": "true"}
+            out = io.StringIO()
+            report_print = ce.Report.print
+            with mock.patch.dict(os.environ, env), contextlib.redirect_stdout(io.StringIO()), \
+                    mock.patch.object(ce.Report, "print", lambda report: report_print(report, out)), \
+                    mock.patch.object(pe, "push", return_value=pe.Published(12, False, message)):
+                self.assertEqual(pe.main(["push", "--work", tmp]), 0)
+            self.assertIn(f"::warning::{message}", out.getvalue())
+            self.assertIn(f"https://github.com/{MEDIA}/pull/12\n\n{message}", summary.read_text())
 
 
 class PrepareTest(unittest.TestCase):
