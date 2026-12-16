@@ -13,10 +13,7 @@ repository apply: [saltboard/saltboard `AGENTS.md`](https://github.com/saltboard
   which the publish workflow writes from its own run's render.
 - **Only the folder structure** of [README.md](README.md#folder-structure): all evidence in `evidence/`, one
   number folder per number, one subfolder per run, one `README.md` per subfolder, PNGs named by the render job.
-  Evidence on `main` is never changed or renamed, only deleted by the removal procedure below. The one move the
-  structure check accepts is a repository pull request that moves evidence from a number folder at the repository
-  root into `evidence/` with `git mv`, every file keeping its bytes, number folder, subfolder and file name; it
-  updates any link to the old place.
+  Evidence on `main` is never changed or renamed, only deleted by the removal procedure below.
 - Images keep the attribution line the screen shows ("Data from Garmin"); never crop it out.
 
 ## Workflow
