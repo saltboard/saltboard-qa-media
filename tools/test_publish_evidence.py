@@ -394,6 +394,9 @@ class TextTest(unittest.TestCase):
         self.assertIn(f"https://github.com/{MEDIA}/actions/runs/{RUN_ID}", body)
         self.assertIn(f"the merge commit of the pull request {SOURCE}#186", body)
         self.assertIn("3 image(s)", body)
+        self.assertIn("- [ ] Synthetic data only; the attribution line (\"Data from Garmin\") is in every image of a "
+                      "data screen (screens without Garmin data, such as Settings, have none)", body)
+        self.assertNotIn("is in every image\n", body)
         # Never a closing keyword that would close the item in the source repository.
         keywords = r"\b(close[sd]?|fix(e[sd])?|resolve[sd]?)\b[:\s]+\S*#\d"
         for p in (plan(), plan(reason="head"), plan(reason="ref", ref="main"), plan(kind="issue", reason="main")):
