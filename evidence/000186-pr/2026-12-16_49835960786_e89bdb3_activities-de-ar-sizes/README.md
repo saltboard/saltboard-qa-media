@@ -5,6 +5,7 @@
 - **Why this commit:** the merge commit of the pull request above
 - **Render workflow:** `saltboard/saltboard/.github/workflows/qa-render.yml@main`
 - **Run:** <https://github.com/saltboard/saltboard-qa-media/actions/runs/49835960786>
+- **Evidence pull request:** <https://github.com/saltboard/saltboard-qa-media/pull/7>
 - **Rendered on:** 2026-12-16 (UTC)
 
 ## Render settings
