@@ -619,10 +619,11 @@ class PullRequestTest(unittest.TestCase):
         self.assertIn("adds evidence (1 files) and changes other files (1)", errors(self.check(changed)))
 
     def test_mixed_and_modified(self):
+        new, old = f"{ROOT}/{TOP}/{SUB}/README.md", f"{ROOT}/000180-pr/{SUB}/{IMAGE_NAMES[0]}"
         self.assertIn("evidence PRs and repository PRs are separate",
-                      errors(self.check([self.change("A", f"{ROOT}/{TOP}/{SUB}/README.md"), self.change("M", "AGENTS.md")])))
-        self.assertIn("changed in place", errors(self.check([self.change("M", f"{ROOT}/000180-pr/{SUB}/{IMAGE_NAMES[0]}")])))
-        self.assertIn("changed in place", errors(self.check([self.change("T", f"{ROOT}/000180-pr/{SUB}/{IMAGE_NAMES[0]}")])))
+                      errors(self.check([self.change("A", new), self.change("M", "AGENTS.md")])))
+        self.assertIn("changed in place", errors(self.check([self.change("M", old)])))
+        self.assertIn("changed in place", errors(self.check([self.change("T", old)])))
 
     def test_revisions_are_full_shas(self):
         with self.assertRaisesRegex(ce.CheckError, "not a full commit SHA"):
@@ -875,7 +876,8 @@ class FetchArtifactsTest(unittest.TestCase):
 
     def evidence_changes(self):
         other = "2026-12-14_49100000009_5b7a7c0_week-en"
-        changes = [ce.Change("A", f"{ROOT}/{TOP}/{SUB}/{name}", "100644", "0" * 40) for name in (*IMAGE_NAMES, "README.md")]
+        changes = [ce.Change("A", f"{ROOT}/{TOP}/{SUB}/{name}", "100644", "0" * 40)
+                   for name in (*IMAGE_NAMES, "README.md")]
         changes.append(ce.Change("A", f"{ROOT}/{TOP}/{other}/README.md", "100644", "0" * 40))
         changes.append(ce.Change("A", f"{ROOT}/{TOP}/bad-name/README.md", "100644", "0" * 40))
         return changes

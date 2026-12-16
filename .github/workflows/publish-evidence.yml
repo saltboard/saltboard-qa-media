@@ -19,8 +19,10 @@ name: Publish evidence
 # - `publish` (write) never checks out or runs code of the source repository and uses only the outputs of `resolve`:
 #   it downloads exactly this run's artifact through the REST API, checks it, writes the subfolder with its README.md,
 #   validates everything with tools/check_evidence.py and only then pushes: a new branch through the Git Data API (no
-#   checkout, no force push; the token stays in a header), the pull request, and a `workflow_dispatch` of checks.yml
-#   on the branch, because pull requests opened with GITHUB_TOKEN trigger no `pull_request` runs.
+#   checkout, no force push; the token stays in a header) and the pull request. That pull request starts a
+#   `pull_request` run of checks.yml that waits for approval (github-actions[bot] counts as an outside contributor);
+#   the job approves exactly that run (its branch, head commit and bot) and nothing else. If approving fails, the job
+#   warns and a maintainer clicks "Approve and run" on the pull request.
 #
 # Inputs reach the shell only through environment variables; nothing echoes them before they are validated.
 
@@ -131,7 +133,7 @@ jobs:
     permissions:
       contents: write # the evidence branch (blobs, trees, commits, ref)
       pull-requests: write # the evidence pull request
-      actions: write # this run's artifact, and the dispatch of checks.yml on the evidence branch
+      actions: write # this run's artifact, and the approval of the checks.yml run of the evidence pull request
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

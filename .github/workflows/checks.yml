@@ -8,10 +8,9 @@ name: Checks
 # tests" and "No Actions cache".
 #
 # They run on every pull request, without path filters: a required check that is skipped leaves the PR waiting.
-# Pull requests opened with GITHUB_TOKEN (the publish job) trigger no `pull_request` workflows, so the publish job
-# starts this workflow with `workflow_dispatch` on the evidence branch, with the PR number; the check runs then
-# attach to the PR's head commit. On dispatch the PR's title, base and head come from the REST API, and the head must
-# be the run's commit.
+# On an evidence pull request, which the publish job opens with GITHUB_TOKEN, the run waits for approval, because
+# github-actions[bot] counts as an outside contributor; the publish job approves exactly that run
+# (tools/publish_evidence.py, `approve_checks`), and if it cannot, a maintainer clicks "Approve and run".
 #
 # Security: read-only token, no secrets, no Actions cache, no `pull_request_target` or `issue_comment`. Event values
 # reach the shell only through the event file and environment variables.
@@ -19,18 +18,12 @@ name: Checks
 on:
   pull_request:
     types: [opened, edited, synchronize, reopened]
-  workflow_dispatch:
-    inputs:
-      number:
-        description: Number of the open pull request whose head is the commit this run is started on
-        type: string
-        required: true
 
 permissions: {}
 
 # A newer run for the same pull request replaces an older one.
 concurrency:
-  group: checks-${{ github.event.pull_request.number || inputs.number }}
+  group: checks-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 env:
@@ -45,7 +38,6 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
-      pull-requests: read # on workflow_dispatch: the pull request's title, base and head from the REST API
       actions: read # the artifact of each new subfolder's Publish evidence run
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -54,8 +46,6 @@ jobs:
           persist-credentials: false
 
       - name: Pull request
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
         run: python3 -I tools/check_evidence.py pull-info --output "$RUNNER_TEMP/pull.json"
 
       - name: Artifacts
@@ -93,7 +83,6 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
-      pull-requests: read # on workflow_dispatch: the pull request's title, base and head from the REST API
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -101,8 +90,6 @@ jobs:
           persist-credentials: false
 
       - name: Pull request
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
         run: python3 -I tools/check_evidence.py pull-info --output "$RUNNER_TEMP/pull.json"
 
       - name: Check

@@ -12,7 +12,9 @@ check_evidence.py, which this module uses. Commands:
 - `prepare --work DIR`: downloads this run's artifact, checks every entry and writes the subfolder (the PNGs and its
   `README.md`) below `DIR/root`, the tree of `main` for the validator and the commit that tree belongs to.
 - `push --work DIR`: creates the evidence branch through the Git Data API (no checkout, no force), opens the pull
-  request, adds its link to the subfolder's `README.md` and starts the checks on the branch.
+  request, adds its link to the subfolder's `README.md` and approves the `pull_request` run of the checks that the
+  pull request started, which waits for approval because the bot that opened it counts as an outside contributor.
+  When that fails, the job warns and a maintainer approves the run by hand.
 - `cleanup`: closes the evidence pull requests left unmerged for STALE_DAYS days and deletes their branches.
 
 `prepare` and `push` read the plan from the environment variable `PLAN` (the output of `resolve`) and validate it
@@ -34,6 +36,7 @@ import re
 import subprocess
 import sys
 import time
+import urllib.parse
 import zipfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -50,7 +53,14 @@ STALE_DAYS = 14
 BOT_LOGIN = "github-actions[bot]"
 # The render workflow and the ref the Publish evidence workflow calls it at, recorded in each README.md.
 RENDER_WORKFLOW = "saltboard/saltboard/.github/workflows/qa-render.yml@main"
-CHECKS_WORKFLOW = "checks.yml"
+# The required checks. A pull request that GITHUB_TOKEN opens starts a `pull_request` run of them that waits for
+# approval (the repository requires approval of runs by outside contributors, and github-actions[bot] is one).
+CHECKS_WORKFLOW = ".github/workflows/checks.yml"
+# The statuses of a run that waits for approval; `action_required` may also show as its conclusion.
+AWAITING_APPROVAL = ("action_required", "waiting")
+# How a maintainer starts a waiting run by hand.
+APPROVE_BY_HAND = ("a maintainer approves it on the pull request (\"Approve and run\", or \"Approve workflows to "
+                   "run\" in its checks)")
 
 # The render settings, in the order of android/docs/qa-screenshots.md.
 SETTINGS_KEYS = ("screen", "data_set", "state", "app_settings", "languages", "system")
@@ -466,8 +476,9 @@ def pull_body(plan: Plan, count: int, source: str, media: str) -> str:
         "",
         "## Review",
         "",
-        ("Opened by the Publish evidence workflow, which also starts the checks on this branch. Review the images "
-         "(AGENTS.md, \"Who merges\" and \"Two scenarios\"):"),
+        ("Opened by the Publish evidence workflow, which also approves the run of the checks on this pull request; "
+         "if the checks still wait for approval, a maintainer approves them here (\"Approve and run\"). Review the "
+         "images (AGENTS.md, \"Who merges\" and \"Two scenarios\"):"),
         "",
         "- [ ] The images show the screen, data set, state, languages and settings above",
         "- [ ] Synthetic data only; the attribution line (\"Data from Garmin\") is in every image",
@@ -570,11 +581,75 @@ def prepare(work: pathlib.Path, plan: Plan, github: ce.GitHub, source: str, medi
     print(f"{len(images)} image(s) and README.md written for {plan.path}; main is {commit}.")
 
 
+def is_own_checks_run(run: dict, media: str, branch: str, head: str) -> bool:
+    """Whether `run` is the `pull_request` run of Checks for the evidence pull request this job opened: the workflow
+    of this repository, on the branch it created, at the commit it pushed, started by its own token. Runs of any
+    other pull request, fork pull requests included, never match, so they keep waiting for a maintainer."""
+    return (
+        run.get("event") == "pull_request"
+        and str(run.get("path", "")).split("@")[0] == CHECKS_WORKFLOW
+        and run.get("head_sha") == head
+        and run.get("head_branch") == branch
+        and (run.get("repository") or {}).get("full_name") == media
+        and (run.get("head_repository") or {}).get("full_name") == media
+        and (run.get("actor") or {}).get("login") == BOT_LOGIN
+        and (run.get("triggering_actor") or {}).get("login") == BOT_LOGIN
+    )
+
+
+def awaits_approval(run: dict) -> bool:
+    return run.get("status") in AWAITING_APPROVAL or run.get("conclusion") == "action_required"
+
+
+def approve_checks(github: ce.GitHub, media: str, branch: str, head: str, sleep=time.sleep,
+                   attempts: int = 30) -> tuple[bool, str]:
+    """Approves the `pull_request` run of Checks at `head` of the evidence pull request on `branch`, which waits for
+    approval (CHECKS_WORKFLOW), so its check runs belong to the pull request and count for the ruleset. Polls until
+    the run appears; approves only runs that is_own_checks_run accepts. Returns whether the checks run and what
+    happened."""
+    query = urllib.parse.urlencode({"event": "pull_request", "branch": branch, "head_sha": head, "per_page": 100})
+    runs: list[dict] = []
+    for attempt in range(attempts):
+        status, answer = github.get(f"repos/{media}/actions/runs?{query}")
+        if status != 200:
+            return False, f"The runs of the pull request cannot be listed (HTTP {status}); {APPROVE_BY_HAND}."
+        runs = [run for run in answer.get("workflow_runs") or [] if is_own_checks_run(run, media, branch, head)]
+        if any(awaits_approval(run) for run in runs):
+            break
+        if any(run.get("status") in ("in_progress", "completed") for run in runs):
+            return True, f"Checks run {runs[0].get('id')} needs no approval."
+        if attempt == attempts - 1:
+            if runs:
+                return False, (f"Checks run {runs[0].get('id')} is {runs[0].get('status')}, not waiting for approval; "
+                               f"if it waits later, {APPROVE_BY_HAND}.")
+            return False, f"No pull_request run of Checks appeared for {head}; {APPROVE_BY_HAND}."
+        sleep(2)
+    approved = []
+    for run in runs:
+        run_id = run.get("id")
+        if not awaits_approval(run) or not isinstance(run_id, int):
+            continue
+        status, _ = github.send("POST", f"repos/{media}/actions/runs/{run_id}/approve")
+        if status not in (201, 204):
+            return False, f"Approving Checks run {run_id} answered HTTP {status}; {APPROVE_BY_HAND}."
+        approved.append(str(run_id))
+    return True, f"Approved Checks run {', '.join(approved)} of the evidence pull request."
+
+
+@dataclasses.dataclass(frozen=True)
+class Published:
+    """The evidence pull request and what happened to its checks."""
+
+    number: int
+    checks_run: bool
+    checks: str
+
+
 def push(work: pathlib.Path, plan: Plan, github: ce.GitHub, source: str, media: str,
-         sleep=time.sleep, attempts: int = 30) -> int:
+         sleep=time.sleep, attempts: int = 30) -> Published:
     """Creates the branch with the validated subfolder on top of the `main` commit that `prepare` read, opens the pull
-    request, adds its link to README.md in a second commit (a fast-forward, never a force) and starts the checks on
-    the branch: pull requests opened with GITHUB_TOKEN trigger no `pull_request` workflows. Returns the PR number."""
+    request, adds its link to README.md in a second commit (a fast-forward, never a force) and approves the Checks
+    run of that head (approve_checks)."""
     base = json.loads((work / "base.json").read_text(encoding="utf-8"))
     if not all(ce.FULL_SHA.fullmatch(str(base.get(key, ""))) for key in ("commit", "tree")):
         raise ce.CheckError("base.json holds no commit and tree")
@@ -619,12 +694,11 @@ def push(work: pathlib.Path, plan: Plan, github: ce.GitHub, source: str, media: 
         if (github.pull(media, number).get("head") or {}).get("sha") == head:
             break
         if attempt == attempts - 1:
-            raise ce.CheckError(f"the head of pull request #{number} is not {head} yet; start the checks by hand")
+            raise ce.CheckError(f"the head of pull request #{number} is not {head} yet; {APPROVE_BY_HAND}")
         sleep(2)
-    call(github, "POST", f"repos/{media}/actions/workflows/{CHECKS_WORKFLOW}/dispatches",
-         {"ref": plan.branch, "inputs": {"number": str(number)}}, ok=(200, 204))
-    print(f"Checks started on {plan.branch} for pull request #{number}.")
-    return number
+    checks_run, checks = approve_checks(github, media, plan.branch, head, sleep, attempts)
+    print(checks)
+    return Published(number, checks_run, checks)
 
 
 # Stale pull request cleanup
@@ -728,8 +802,11 @@ def main(argv: list[str] | None = None) -> int:
             if args.command == "prepare":
                 prepare(args.work, plan, github, source, media)
             else:
-                number = push(args.work, plan, github, source, media)
-                _summary(env, f"## Evidence pull request\n\nhttps://github.com/{media}/pull/{number}\n")
+                published = push(args.work, plan, github, source, media)
+                _summary(env, f"## Evidence pull request\n\nhttps://github.com/{media}/pull/{published.number}\n\n"
+                              f"{published.checks}\n")
+                if not published.checks_run:
+                    ce.Report(warnings=[published.checks]).print()
         else:
             cleanup(github, media, datetime.datetime.now(datetime.timezone.utc))
     except ce.CheckError as error:

@@ -15,6 +15,7 @@ import re
 import subprocess
 import tempfile
 import unittest
+import urllib.parse
 import zipfile
 from typing import ClassVar
 
@@ -111,9 +112,23 @@ class FakeGitHub:
         if method == "PATCH" and "/git/refs/heads/" in path:
             self.pull_head = body["sha"]
             return 200, {}
-        if method == "POST" and path.endswith("/dispatches"):
-            return 204, {}
+        if method == "GET" and path.startswith(f"repos/{MEDIA}/actions/runs?"):
+            query = dict(urllib.parse.parse_qsl(path.split("?", 1)[1]))
+            return 200, {"workflow_runs": [checks_run(branch=query["branch"], head=query["head_sha"])]}
+        if method == "POST" and path.endswith("/approve"):
+            return 201, {}
         return 404, {}
+
+
+def checks_run(run_id=77, branch="b", head="c" * 40, status="action_required", conclusion="action_required",
+               **changes) -> dict:
+    """A `pull_request` run of Checks on an evidence branch, by github-actions[bot], waiting for approval."""
+    run = {"id": run_id, "event": "pull_request", "path": ".github/workflows/checks.yml", "head_sha": head,
+           "head_branch": branch, "repository": {"full_name": MEDIA}, "head_repository": {"full_name": MEDIA},
+           "actor": {"login": "github-actions[bot]"}, "triggering_actor": {"login": "github-actions[bot]"},
+           "status": status, "conclusion": conclusion}
+    run.update(changes)
+    return run
 
 
 def pull_request(state="open", head=SHA, merged_at=None, merge_commit_sha=None, base=SOURCE):
@@ -423,14 +438,18 @@ class PushTest(unittest.TestCase):
 
     def test_push(self):
         github = FakeGitHub()
-        number = pe.push(self.work, self.plan, github, SOURCE, MEDIA, sleep=lambda _: None)
-        self.assertEqual(number, 12)
-        steps = [(method, path.split(MEDIA + "/")[1]) for method, path, _ in github.calls]
+        published = pe.push(self.work, self.plan, github, SOURCE, MEDIA, sleep=lambda _: None)
+        self.assertEqual(published, pe.Published(12, True, "Approved Checks run 77 of the evidence pull request."))
+        steps = [(method, path.split(MEDIA + "/")[1].split("?")[0]) for method, path, _ in github.calls]
         self.assertEqual(steps, [("POST", "git/blobs")] * 3 + [
             ("POST", "git/trees"), ("POST", "git/commits"), ("POST", "git/refs"), ("POST", "pulls"),
             ("POST", "git/blobs"), ("POST", "git/trees"), ("POST", "git/commits"),
-            ("PATCH", f"git/refs/heads/{self.plan.branch}"), ("POST", "actions/workflows/checks.yml/dispatches"),
+            ("PATCH", f"git/refs/heads/{self.plan.branch}"), ("GET", "actions/runs"),
+            ("POST", "actions/runs/77/approve"),
         ])
+        query = dict(urllib.parse.parse_qsl(github.calls[11][1].split("?", 1)[1]))
+        self.assertEqual(query, {"event": "pull_request", "branch": self.plan.branch, "head_sha": github.pull_head,
+                                 "per_page": "100"})
         bodies = [body for _, _, body in github.calls]
         tree = bodies[3]
         self.assertEqual(tree["base_tree"], "2" * 40)
@@ -449,7 +468,8 @@ class PushTest(unittest.TestCase):
         self.assertEqual(bodies[9]["parents"], [first_commit])
         self.assertTrue(re.match(r"test\(evidence\): ", bodies[9]["message"]))
         self.assertIs(bodies[10]["force"], False)
-        self.assertEqual(bodies[11], {"ref": self.plan.branch, "inputs": {"number": "12"}})
+        self.assertEqual(bodies[10]["sha"], github.pull_head)
+        self.assertIsNone(bodies[12])
 
     def test_existing_branch(self):
         github = FakeGitHub(answers={("POST", r".*/git/refs"): (422, {})})
@@ -475,8 +495,78 @@ class PushTest(unittest.TestCase):
 
     def test_pull_request_head_not_updated(self):
         github = FakeGitHub(answers={("PATCH", r".*/git/refs/heads/.*"): (200, {})})
-        with self.assertRaisesRegex(ce.CheckError, "start the checks by hand"):
+        with self.assertRaisesRegex(ce.CheckError, "Approve and run"):
             pe.push(self.work, self.plan, github, SOURCE, MEDIA, sleep=lambda _: None, attempts=3)
+
+
+class ApproveChecksTest(unittest.TestCase):
+    BRANCH = f"evidence/000186-pr/2026-12-20_{RUN_ID}_e89bdb3_activities-de-pl-fr-en"
+    HEAD = "c" * 40
+
+    def approve(self, *answers, attempts=3):
+        """approve_checks against a run listing that gives `answers` in turn (the last one repeats)."""
+        listings = list(answers)
+
+        def runs(_body):
+            return 200, {"workflow_runs": listings.pop(0) if len(listings) > 1 else listings[0]}
+
+        github = FakeGitHub(answers={("GET", r".*/actions/runs\?.*"): runs})
+        sleeps = []
+        result = pe.approve_checks(github, MEDIA, self.BRANCH, self.HEAD, sleeps.append, attempts)
+        approved = [path for method, path, _ in github.calls if method == "POST"]
+        return result, approved, sleeps
+
+    def own(self, **changes):
+        return checks_run(branch=self.BRANCH, head=self.HEAD, **changes)
+
+    def test_approves_its_own_waiting_run(self):
+        for waiting in ({}, {"status": "completed"}, {"status": "waiting", "conclusion": None}):
+            with self.subTest(waiting=waiting):
+                (ok, message), approved, _ = self.approve([self.own(**waiting)])
+                self.assertEqual((ok, approved), (True, [f"repos/{MEDIA}/actions/runs/77/approve"]))
+                self.assertIn("Approved Checks run 77", message)
+
+    def test_waits_until_the_run_appears(self):
+        (ok, _), approved, sleeps = self.approve([], [], [self.own()], attempts=5)
+        self.assertEqual((ok, len(approved), sleeps), (True, 1, [2, 2]))
+
+    def test_other_runs_are_never_approved(self):
+        others = [
+            self.own(run_id=1, head_sha="d" * 40), self.own(run_id=2, head_branch="evidence/000186-pr/other"),
+            self.own(run_id=3, event="workflow_dispatch"), self.own(run_id=4, path=".github/workflows/other.yml"),
+            self.own(run_id=5, head_repository={"full_name": "fork/media"}),
+            self.own(run_id=6, repository={"full_name": "other/media"}),
+            self.own(run_id=7, actor={"login": "someone"}), self.own(run_id=8, triggering_actor={"login": "someone"}),
+        ]
+        (ok, message), approved, sleeps = self.approve(others)
+        self.assertEqual((ok, approved, len(sleeps)), (False, [], 2))
+        self.assertIn("No pull_request run of Checks appeared", message)
+        self.assertIn("Approve and run", message)
+        # Next to its own waiting run, only that one is approved.
+        (ok, _), approved, _ = self.approve([*others, self.own(run_id=99)])
+        self.assertEqual((ok, approved), (True, [f"repos/{MEDIA}/actions/runs/99/approve"]))
+
+    def test_run_needs_no_approval(self):
+        for status in ("in_progress", "completed"):
+            with self.subTest(status=status):
+                (ok, message), approved, _ = self.approve([self.own(status=status, conclusion=None)])
+                self.assertEqual((ok, approved), (True, []))
+                self.assertIn("needs no approval", message)
+        (ok, message), approved, _ = self.approve([self.own(status="queued", conclusion=None)])
+        self.assertEqual((ok, approved), (False, []))
+        self.assertIn("is queued", message)
+
+    def test_failures(self):
+        github = FakeGitHub(answers={("GET", r".*/actions/runs\?.*"): (403, {})})
+        ok, message = pe.approve_checks(github, MEDIA, self.BRANCH, self.HEAD, lambda _: None, 3)
+        self.assertEqual(ok, False)
+        self.assertIn("cannot be listed (HTTP 403)", message)
+        github = FakeGitHub(answers={("GET", r".*/actions/runs\?.*"): (200, {"workflow_runs": [self.own()]}),
+                                     ("POST", r".*/approve"): (403, {})})
+        ok, message = pe.approve_checks(github, MEDIA, self.BRANCH, self.HEAD, lambda _: None, 3)
+        self.assertEqual(ok, False)
+        self.assertIn("Approving Checks run 77 answered HTTP 403", message)
+        self.assertIn("a maintainer approves it", message)
 
 
 class PrepareTest(unittest.TestCase):
