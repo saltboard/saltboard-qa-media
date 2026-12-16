@@ -11,9 +11,12 @@ repository apply: [saltboard/saltboard `AGENTS.md`](https://github.com/saltboard
   health data, real activities, tracks or ids, and never the owner's own screenshots or any image made outside the
   job. Hand-added images are refused: an image must be listed with its SHA-256 in its subfolder's `README.md`,
   which the publish workflow writes from its own run's render.
-- **Only the folder structure** of [README.md](README.md#folder-structure): one top-level folder per number,
-  one subfolder per run, one `README.md` per subfolder, PNGs named by the render job. Folders are never renamed or
-  moved; evidence on `main` is never changed, only deleted by the removal procedure below.
+- **Only the folder structure** of [README.md](README.md#folder-structure): all evidence in `evidence/`, one
+  number folder per number, one subfolder per run, one `README.md` per subfolder, PNGs named by the render job.
+  Evidence on `main` is never changed or renamed, only deleted by the removal procedure below. The one move the
+  structure check accepts is a repository pull request that moves evidence from a number folder at the repository
+  root into `evidence/` with `git mv`, every file keeping its bytes, number folder, subfolder and file name; it
+  updates any link to the old place.
 - Images keep the attribution line the screen shows ("Data from Garmin"); never crop it out.
 
 ## Workflow
@@ -57,7 +60,7 @@ artifact or a branch of their fork until a maintainer publishes evidence for the
 The inputs:
 
 - **`number`** (required): the pull request or issue of `saltboard/saltboard` the evidence belongs to. It decides
-  the top-level folder.
+  the number folder in `evidence/`.
 - **`ref`** (optional): a branch, tag or commit of `saltboard/saltboard` to render, resolved to a full commit SHA
   at the start. Empty: an open pull request renders its head, a merged one its merge commit, an issue `main`; a
   pull request closed without merging needs a `ref`. A given `ref` always wins.
@@ -74,6 +77,12 @@ knows, by the validator before anything is pushed.
 
 **Fork pull requests.** Rendering a pull request runs its code. Before starting a run for a pull request from a
 fork, read its diff, as with "Approve and run".
+
+**Checks on the evidence pull request.** The evidence pull request starts a run of the checks that waits for
+approval, because `github-actions[bot]` counts as an outside contributor; the publish job approves exactly that run
+and reports it in the run summary. If the job warns that it could not, or the checks of the evidence pull request
+still wait, a maintainer opens the evidence pull request and clicks **Approve and run** (**Approve workflows to
+run**). It adds only images and a `README.md`, so the code that runs is the checks of `main`.
 
 ### Example runs
 
@@ -130,7 +139,8 @@ pull requests left unmerged for 14 days are closed by the stale pull request cle
 ### Linking evidence
 
 Comments in `saltboard/saltboard` link only to files on `main` of this repository, after the merge, for example
-`https://github.com/saltboard/saltboard-qa-media/blob/main/000186-pr/<subfolder>/<file>.png`. Never link a branch.
+`https://github.com/saltboard/saltboard-qa-media/blob/main/evidence/000186-pr/<subfolder>/<file>.png`. Never link a
+branch.
 
 ## Removing evidence
 
@@ -153,7 +163,7 @@ and the tracking issue never quotes the data.
 - **No secrets.** The workflows use only this repository's `GITHUB_TOKEN`, read-only by default; each job asks
   for the least it needs, and nothing here gets write access to another repository.
 - **Triggers:** no `pull_request_target` and no `issue_comment`, in any workflow. Checks run on `pull_request`
-  with a read-only token and on `workflow_dispatch`.
+  only, with a read-only token.
 - **The publish job never runs code of `saltboard/saltboard`.** Rendering runs in its own read-only job through
   the main repository's callable render workflow; the publish job uses only the validated inputs and its own
   run's artifact, which it treats as untrusted and validates with this repository's `tools/check_evidence.py`
@@ -174,7 +184,10 @@ and the tracking issue never quotes the data.
   through the shell or `eval`.
 - **A pull request can change the checks themselves**, so a repository pull request that touches workflows or
   `tools/` is merged only after a maintainer has reviewed it.
-- **No workflow approves pull requests.**
+- **No workflow approves pull requests.** The publish job approves one workflow run: the waiting `pull_request`
+  run of the checks on the evidence pull request it has just opened (`actions: write`), matched by its branch, head
+  commit, workflow and `github-actions[bot]`. Runs of any other pull request, fork pull requests of outside
+  contributors included, keep waiting for a maintainer.
 
 ## Working on the repository
 

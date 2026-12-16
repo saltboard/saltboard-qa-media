@@ -28,6 +28,7 @@ MEDIA = "example/app-media"
 TODAY = datetime.date(2026, 12, 20)
 SHA = "5b7a7c0" + "1" * 33
 RUN_ID = "49100000001"
+ROOT = ce.EVIDENCE_ROOT
 TOP = "000182-pr"
 SUB = f"2026-12-13_{RUN_ID}_5b7a7c0_today-en-ar"
 IMAGE_NAMES = [
@@ -93,8 +94,8 @@ def evidence(names=None, top=TOP, sub=SUB, seed=0, readme_bytes=None, **readme_a
     names = IMAGE_NAMES if names is None else names
     images = {name: png(seed=seed + i) for i, name in enumerate(names)}
     table = {name: hashlib.sha256(data).hexdigest() for name, data in images.items()}
-    files = [added(f"{top}/{sub}/{name}", data) for name, data in images.items()]
-    files.append(added(f"{top}/{sub}/README.md", readme_bytes or readme(table, **readme_args)))
+    files = [added(f"{ROOT}/{top}/{sub}/{name}", data) for name, data in images.items()]
+    files.append(added(f"{ROOT}/{top}/{sub}/README.md", readme_bytes or readme(table, **readme_args)))
     return files
 
 
@@ -264,9 +265,9 @@ class NameTest(unittest.TestCase):
 
     def test_folder_names(self):
         for name in ("000182-pr", "000183-issue", "999999-pr"):
-            self.assertTrue(ce.TOP_LEVEL.fullmatch(name), name)
+            self.assertTrue(ce.NUMBER_FOLDER.fullmatch(name), name)
         for name in ("182-pr", "000182-PR", "000182-pull", "0000182-pr", "000182-pr-today", "000182_pr"):
-            self.assertFalse(ce.TOP_LEVEL.fullmatch(name), name)
+            self.assertFalse(ce.NUMBER_FOLDER.fullmatch(name), name)
         for name in (SUB, "2026-12-20_49200000003_a1b2c3d_rings-200", "2026-12-13_1_0000000_x"):
             self.assertTrue(ce.SUBFOLDER.fullmatch(name), name)
         for name in (
@@ -340,14 +341,17 @@ class EvidenceTest(unittest.TestCase):
     def test_layout(self):
         image = png()
         cases = {
-            "evidence files live in": [added(f"{TOP}/{IMAGE_NAMES[0]}", image)],
-            "evidence files live in ": [added(f"{TOP}/{SUB}/x/{IMAGE_NAMES[0]}", image)],
-            "top-level folders are": [added(f"182-pr/{SUB}/{IMAGE_NAMES[0]}", image)],
-            "top-level folders are ": [added(f"000000-pr/{SUB}/{IMAGE_NAMES[0]}", image)],
-            "subfolders are": [added(f"{TOP}/2026-12-13_today/{IMAGE_NAMES[0]}", image)],
+            "evidence files live in": [added(f"{ROOT}/{TOP}/{IMAGE_NAMES[0]}", image)],
+            "evidence files live in ": [added(f"{ROOT}/{TOP}/{SUB}/x/{IMAGE_NAMES[0]}", image)],
+            "evidence files live in  ": [added(f"{TOP}/{SUB}/{IMAGE_NAMES[0]}", image)],
+            "evidence files live in   ": [added(f"other/{TOP}/{SUB}/{IMAGE_NAMES[0]}", image)],
+            "folders in evidence/ are": [added(f"{ROOT}/182-pr/{SUB}/{IMAGE_NAMES[0]}", image)],
+            "folders in evidence/ are ": [added(f"{ROOT}/000000-pr/{SUB}/{IMAGE_NAMES[0]}", image)],
+            "subfolders are": [added(f"{ROOT}/{TOP}/2026-12-13_today/{IMAGE_NAMES[0]}", image)],
         }
         for expected, files in cases.items():
             self.assertIn(expected.strip(), errors(run(files)))
+        self.assertEqual(ROOT, "evidence")
 
     def test_dates(self):
         future = f"2026-12-21_{RUN_ID}_5b7a7c0_today-en-ar"
@@ -359,20 +363,20 @@ class EvidenceTest(unittest.TestCase):
         self.assertIn("longer than 64", errors(run(evidence(sub=long))))
 
     def test_new_subfolders_only(self):
-        self.assertIn("already on main", errors(run(evidence(), base={f"{TOP}/{SUB}/README.md"})))
+        self.assertIn("already on main", errors(run(evidence(), base={f"{ROOT}/{TOP}/{SUB}/README.md"})))
 
     def test_one_top_level_folder_per_number(self):
-        base = {"000182-issue/2026-12-01_48000000000_0000000_x/README.md"}
+        base = {"evidence/000182-issue/2026-12-01_48000000000_0000000_x/README.md"}
         self.assertIn("both 000182-pr and 000182-issue", errors(run(evidence(), base=base)))
 
     def test_one_subfolder_per_run(self):
-        base = {f"000180-pr/2026-12-01_{RUN_ID}_0000000_x/README.md"}
+        base = {f"{ROOT}/000180-pr/2026-12-01_{RUN_ID}_0000000_x/README.md"}
         self.assertIn(f"run {RUN_ID} has more than one subfolder", errors(run(evidence(), base=base)))
         other = f"2026-12-13_{RUN_ID}_5b7a7c0_today-other"
         self.assertIn("more than one subfolder", errors(run(evidence() + evidence(sub=other, seed=5))))
 
     def test_files(self):
-        base = f"{TOP}/{SUB}"
+        base = f"{ROOT}/{TOP}/{SUB}"
         self.assertIn("has no README.md", errors(run(evidence()[:-1])))
         self.assertIn("has no images", errors(run(evidence()[-1:])))
         self.assertIn("only README.md and PNGs", errors(run(evidence() + [added(f"{base}/notes.txt", b"x")])))
@@ -385,7 +389,7 @@ class EvidenceTest(unittest.TestCase):
         files[0] = added(files[0].path, png(), size=ce.MAX_FILE_BYTES + 1)
         self.assertIn("at most 2097152 per file", errors(run(files)))
         names = [f"today_typical-day_loaded_en_fs{85 + i}_360x800_dark.png" for i in range(51)]
-        self.assertIn(f'"{TOP}/{SUB}" has 51 images; at most 50 per run', errors(run(evidence(names=names))))
+        self.assertIn(f'"{ROOT}/{TOP}/{SUB}" has 51 images; at most 50 per run', errors(run(evidence(names=names))))
         files = []
         for i in range(11):
             sub = f"2026-12-13_{49100000010 + i}_5b7a7c0_today"
@@ -407,7 +411,7 @@ class EvidenceTest(unittest.TestCase):
         files = evidence()
         files[0] = added(files[0].path, png(seed=99))
         self.assertIn("does not match its SHA-256", errors(run(files)))
-        extra = f"{TOP}/{SUB}/today_typical-day_loaded_pl_fs100_360x800_dark.png"
+        extra = f"{ROOT}/{TOP}/{SUB}/today_typical-day_loaded_pl_fs100_360x800_dark.png"
         self.assertIn("is not in the file table", errors(run(evidence() + [added(extra, png(seed=7))])))
         files = evidence()
         files[0] = added(files[0].path, png(before_idat=(chunk(b"tEXt", b"Author\0me"),)))
@@ -498,28 +502,74 @@ class EvidenceTest(unittest.TestCase):
 
 class PullRequestTest(unittest.TestCase):
     @staticmethod
-    def change(status, path, mode="100644"):
-        return ce.Change(status, path, "000000" if status == "D" else mode, "0" * 40)
+    def change(status, path, mode="100644", blob="0" * 40):
+        if status == "D":
+            return ce.Change(status, path, "000000", "0" * 40, mode, blob)
+        return ce.Change(status, path, mode, blob, "000000" if status == "A" else mode, "0" * 40)
+
+    def move(self, path, blob="a" * 40, source=None):
+        """A `git mv` of one evidence file from `source` (default: the old layout at the root) into evidence/."""
+        source = source or path.split("/", 1)[1]
+        return [self.change("D", source, blob=blob), self.change("A", path, blob=blob)]
 
     def test_classify(self):
-        new = self.change("A", f"{TOP}/{SUB}/README.md")
+        new = self.change("A", f"{ROOT}/{TOP}/{SUB}/README.md")
         self.assertEqual(ce.classify([new]).kind, "evidence")
         self.assertEqual(ce.classify([self.change("M", "README.md")]).kind, "repository")
         self.assertEqual(ce.classify([]).kind, "repository")
         self.assertEqual(ce.classify([new, self.change("M", "AGENTS.md")]).kind, "mixed")
-        removal = self.change("D", f"000180-pr/{SUB}/{IMAGE_NAMES[0]}")
+        removal = self.change("D", f"{ROOT}/000180-pr/{SUB}/{IMAGE_NAMES[0]}")
         self.assertEqual(ce.classify([removal]).kind, "repository")
         self.assertEqual(ce.classify([new, removal]).kind, "mixed")
-        self.assertEqual(len(ce.classify([self.change("M", f"000180-pr/{SUB}/README.md")]).modified_evidence), 1)
-        # Anything starting with a digit counts as evidence, so a malformed folder is validated, not waved through.
-        self.assertEqual(ce.classify([self.change("A", "182-pr/x.png")]).kind, "evidence")
+        self.assertEqual(len(ce.classify([self.change("M", f"{ROOT}/000180-pr/{SUB}/README.md")]).modified_evidence), 1)
+        # Anything in evidence/ counts as evidence, so a malformed folder is validated, not waved through.
+        self.assertEqual(ce.classify([self.change("A", f"{ROOT}/182-pr/x.png")]).kind, "evidence")
+        self.assertEqual(ce.classify([self.change("A", f"{ROOT}/README.md")]).kind, "evidence")
+        # Outside evidence/ nothing is evidence, also a folder named like one.
+        self.assertEqual(ce.classify([self.change("A", f"{TOP}/{SUB}/README.md")]).kind, "repository")
+
+    def test_moves(self):
+        files = [f"{ROOT}/{TOP}/{SUB}/{name}" for name in (*IMAGE_NAMES, "README.md")]
+        changes = [c for i, path in enumerate(files) for c in self.move(path, blob=f"{i:040x}")]
+        result = ce.classify(changes)
+        self.assertEqual((result.kind, len(result.moves), result.additions, result.others), ("repository", 3, [], []))
+        self.assertEqual(ce.classify([*changes, self.change("M", "README.md")]).kind, "repository")
+        # A move next to new evidence is mixed.
+        self.assertEqual(ce.classify([*changes, self.change("A", f"{ROOT}/000180-pr/{SUB}/README.md")]).kind, "mixed")
+        # Not moves, so new evidence: other bytes, another folder or file name, a mode other than 100644.
+        path = files[0]
+        old = path.split("/", 1)[1]
+        not_moves = [
+            [self.change("D", old, blob="b" * 40), self.change("A", path, blob="a" * 40)],
+            self.move(path, source=f"000180-pr/{SUB}/{IMAGE_NAMES[0]}"),
+            self.move(path, source=f"{TOP}/{SUB}/{IMAGE_NAMES[1]}"),
+            self.move(path, source=f"{TOP}/2026-12-13_{RUN_ID}_5b7a7c0_other/{IMAGE_NAMES[0]}"),
+            [self.change("D", old, mode="100755", blob="a" * 40), self.change("A", path, blob="a" * 40)],
+            [self.change("D", old, blob="a" * 40), self.change("A", path, mode="100755", blob="a" * 40)],
+            self.move(f"{ROOT}/{TOP}/{SUB}/notes.txt"),
+        ]
+        for pair in not_moves:
+            with self.subTest(pair=pair):
+                result = ce.classify(pair)
+                self.assertEqual((result.moves, result.additions), ([], [pair[1]]))
+        # Only a number folder at the repository root moves: a source deeper in the tree, which a repository PR
+        # could have added there without any validation, is not a move but new evidence next to a deletion.
+        for source in (f"old/{old}", f"{ROOT}/x/{old}", f"docs/{ROOT}/{old}"):
+            with self.subTest(source=source):
+                result = ce.classify(self.move(path, source=source))
+                self.assertEqual((result.kind, result.moves), ("mixed", []))
+        # One source moves once.
+        copy = f"{ROOT}/{TOP}/2026-12-14_49100000002_5b7a7c0_copy/{IMAGE_NAMES[0]}"
+        twice = [*self.move(path), self.change("A", copy, blob="a" * 40)]
+        result = ce.classify(twice)
+        self.assertEqual((len(result.moves), [c.path for c in result.additions]), (1, [copy]))
 
     def test_parse_raw_diff(self):
-        out = (f":000000 100644 {'0' * 40} {'a' * 40} A\0{TOP}/{SUB}/README.md\0"
+        out = (f":000000 100644 {'0' * 40} {'a' * 40} A\0{ROOT}/{TOP}/{SUB}/README.md\0"
                f":100644 000000 {'b' * 40} {'0' * 40} D\0odd\nname\0").encode()
         self.assertEqual(ce.parse_raw_diff(out), [
-            ce.Change("A", f"{TOP}/{SUB}/README.md", "100644", "a" * 40),
-            ce.Change("D", "odd\nname", "000000", "0" * 40),
+            ce.Change("A", f"{ROOT}/{TOP}/{SUB}/README.md", "100644", "a" * 40, "000000", "0" * 40),
+            ce.Change("D", "odd\nname", "000000", "0" * 40, "100644", "b" * 40),
         ])
         self.assertEqual(ce.parse_raw_diff(b""), [])
 
@@ -557,15 +607,28 @@ class PullRequestTest(unittest.TestCase):
         report = self.check([self.change("M", "README.md"), self.change("A", "tools/x.py")])
         self.assertTrue(report.ok)
         self.assertIn("Repository PR: 2", report.notices[0])
-        report = self.check([self.change("D", f"000180-pr/{SUB}/{IMAGE_NAMES[0]}")])
+        report = self.check([self.change("D", f"{ROOT}/000180-pr/{SUB}/{IMAGE_NAMES[0]}")])
         self.assertTrue(report.ok)
         self.assertIn("removal procedure", report.notices[1])
 
+    def test_move_into_evidence(self):
+        changes = [*self.move(f"{ROOT}/{TOP}/{SUB}/README.md", blob="a" * 40),
+                   *self.move(f"{ROOT}/{TOP}/{SUB}/{IMAGE_NAMES[0]}", blob="b" * 40), self.change("M", "README.md")]
+        report = self.check(changes)
+        self.assertTrue(report.ok, report.errors)
+        self.assertIn("Repository PR: 1", report.notices[0])
+        self.assertIn("moves 2 evidence file(s) into evidence/ unchanged", report.notices[1])
+        # Changed bytes on the way are new evidence next to a deletion: mixed.
+        changed = [self.change("D", f"{TOP}/{SUB}/README.md", blob="a" * 40),
+                   self.change("A", f"{ROOT}/{TOP}/{SUB}/README.md", blob="c" * 40)]
+        self.assertIn("adds evidence (1 files) and changes other files (1)", errors(self.check(changed)))
+
     def test_mixed_and_modified(self):
+        new, old = f"{ROOT}/{TOP}/{SUB}/README.md", f"{ROOT}/000180-pr/{SUB}/{IMAGE_NAMES[0]}"
         self.assertIn("evidence PRs and repository PRs are separate",
-                      errors(self.check([self.change("A", f"{TOP}/{SUB}/README.md"), self.change("M", "AGENTS.md")])))
-        self.assertIn("changed in place", errors(self.check([self.change("M", f"000180-pr/{SUB}/{IMAGE_NAMES[0]}")])))
-        self.assertIn("changed in place", errors(self.check([self.change("T", f"000180-pr/{SUB}/{IMAGE_NAMES[0]}")])))
+                      errors(self.check([self.change("A", new), self.change("M", "AGENTS.md")])))
+        self.assertIn("changed in place", errors(self.check([self.change("M", old)])))
+        self.assertIn("changed in place", errors(self.check([self.change("T", old)])))
 
     def test_revisions_are_full_shas(self):
         with self.assertRaisesRegex(ce.CheckError, "not a full commit SHA"):
@@ -584,11 +647,13 @@ class DirectoryTest(unittest.TestCase):
                 return ce.check_directory(root, set(base), FakeGitHub(), SOURCE, MEDIA, today=TODAY)
 
             self.assertEqual(check().errors, [])
-            self.assertIn("already on main", errors(check({f"{TOP}/{SUB}/README.md"})))
-            (root / TOP / SUB / "link.png").symlink_to(root / TOP / SUB / IMAGE_NAMES[0])
+            self.assertIn("already on main", errors(check({f"{ROOT}/{TOP}/{SUB}/README.md"})))
+            folder = root / ROOT / TOP / SUB
+            (folder / "link.png").symlink_to(folder / IMAGE_NAMES[0])
             self.assertIn("not a plain file", errors(check()))
-            (root / "notes.txt").write_text("x")
-            self.assertIn("outside the evidence folders", errors(check()))
+            (root / TOP).mkdir()
+            (root / TOP / "notes.txt").write_text("x")
+            self.assertIn(f'"{TOP}/notes.txt" is outside evidence/', errors(check()))
 
     def test_base_tree(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -604,33 +669,24 @@ class DirectoryTest(unittest.TestCase):
 class PullInfoTest(unittest.TestCase):
     head = "c" * 40
     pull: ClassVar[dict] = {"number": 7, "title": "test(evidence): today (example/app#182)", "state": "open",
-            "base": {"sha": "d" * 40, "ref": "main", "repo": {"full_name": MEDIA}}, "head": {"sha": head}}
+                            "base": {"sha": "d" * 40, "ref": "main"}, "head": {"sha": head}}
 
-    def info(self, event_name, event, github=None, run_sha=head):
+    def info(self, event_name, event):
         with tempfile.TemporaryDirectory() as tmp:
             path = pathlib.Path(tmp, "event.json")
             path.write_text(json.dumps(event))
-            return ce.pull_info(github or FakeGitHub(pulls={7: self.pull}), MEDIA, event_name, path, run_sha)
+            return ce.pull_info(event_name, path)
 
     def test_pull_request_event(self):
-        info = self.info("pull_request", {"pull_request": self.pull}, run_sha="e" * 40)
+        info = self.info("pull_request", {"pull_request": self.pull})
         self.assertEqual(info, {"number": 7, "title": self.pull["title"], "base": "d" * 40, "head": self.head})
+        with self.assertRaisesRegex(ce.CheckError, "not a full commit SHA"):
+            self.info("pull_request", {"pull_request": dict(self.pull, head={"sha": "main"})})
 
-    def test_dispatch(self):
-        self.assertEqual(self.info("workflow_dispatch", {"inputs": {"number": "7"}})["head"], self.head)
-        for number in ("0", "07", "7; x", "1234567", ""):
-            with self.assertRaises(ce.CheckError, msg=number):
-                self.info("workflow_dispatch", {"inputs": {"number": number}})
-        with self.assertRaisesRegex(ce.CheckError, "not the commit of this run"):
-            self.info("workflow_dispatch", {"inputs": {"number": "7"}}, run_sha="e" * 40)
-        closed = dict(self.pull, state="closed")
-        with self.assertRaisesRegex(ce.CheckError, "not open"):
-            self.info("workflow_dispatch", {"inputs": {"number": "7"}}, FakeGitHub(pulls={7: closed}))
-        other = dict(self.pull, base={"sha": "d" * 40, "ref": "dev", "repo": {"full_name": MEDIA}})
-        with self.assertRaisesRegex(ce.CheckError, "does not target main"):
-            self.info("workflow_dispatch", {"inputs": {"number": "7"}}, FakeGitHub(pulls={7: other}))
-        with self.assertRaisesRegex(ce.CheckError, "unsupported event"):
-            self.info("push", {})
+    def test_other_events(self):
+        for event_name in ("workflow_dispatch", "push", ""):
+            with self.subTest(event_name=event_name), self.assertRaisesRegex(ce.CheckError, "unsupported event"):
+                self.info(event_name, {"inputs": {"number": "7"}})
 
 
 class GitHubClientTest(unittest.TestCase):
@@ -825,9 +881,10 @@ class FetchArtifactsTest(unittest.TestCase):
 
     def evidence_changes(self):
         other = "2026-12-14_49100000009_5b7a7c0_week-en"
-        changes = [ce.Change("A", f"{TOP}/{SUB}/{name}", "100644", "0" * 40) for name in (*IMAGE_NAMES, "README.md")]
-        changes.append(ce.Change("A", f"{TOP}/{other}/README.md", "100644", "0" * 40))
-        changes.append(ce.Change("A", f"{TOP}/bad-name/README.md", "100644", "0" * 40))
+        changes = [ce.Change("A", f"{ROOT}/{TOP}/{SUB}/{name}", "100644", "0" * 40)
+                   for name in (*IMAGE_NAMES, "README.md")]
+        changes.append(ce.Change("A", f"{ROOT}/{TOP}/{other}/README.md", "100644", "0" * 40))
+        changes.append(ce.Change("A", f"{ROOT}/{TOP}/bad-name/README.md", "100644", "0" * 40))
         return changes
 
     def test_evidence_pr(self):
@@ -845,7 +902,7 @@ class FetchArtifactsTest(unittest.TestCase):
 
     def test_other_prs_need_none(self):
         for changes in ([ce.Change("M", "README.md", "100644", "0" * 40)],
-                        [ce.Change("A", f"{TOP}/{SUB}/README.md", "100644", "0" * 40),
+                        [ce.Change("A", f"{ROOT}/{TOP}/{SUB}/README.md", "100644", "0" * 40),
                          ce.Change("M", "AGENTS.md", "100644", "0" * 40)]):
             found, github, _ = self.fetch(changes)
             self.assertEqual(found, {})

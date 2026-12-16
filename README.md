@@ -23,22 +23,25 @@ Rules for people and AI agents working here, including example runs and the remo
 ## Folder structure
 
 ```text
-000182-pr/
-  2026-12-13_49100000001_5b7a7c0_today-en-ar/
-    README.md
-    today_typical-day_loaded_ar_fs200_360x800_dark.png
-  2026-12-13_49100000002_5b7a7c0_settings-cjk-ar-id/
-    README.md
-    …
-000183-issue/
-  2026-12-20_49200000003_a1b2c3d_rings-200/
-    …
+evidence/
+  000182-pr/
+    2026-12-13_49100000001_5b7a7c0_today-en-ar/
+      README.md
+      today_typical-day_loaded_ar_fs200_360x800_dark.png
+    2026-12-13_49100000002_5b7a7c0_settings-cjk-ar-id/
+      README.md
+      …
+  000183-issue/
+    2026-12-20_49200000003_a1b2c3d_rings-200/
+      …
 ```
 
-- **Top-level folder** `NNNNNN-pr` or `NNNNNN-issue`: the number of the pull request or issue in
+- **`evidence/`**: the one top-level folder that holds all evidence, so the repository root keeps only the
+  repository's own files. Everything in it is evidence, and evidence lives nowhere else.
+- **Number folder** `NNNNNN-pr` or `NNNNNN-issue` in `evidence/`: the number of the pull request or issue in
   `saltboard/saltboard`, zero-padded to six digits so folders sort by number, and its type, which the checks
-  compare with the REST API. One top-level folder per number; it never has a description, so it never needs a
-  new name. Top-level names that start with a digit are reserved for evidence folders.
+  compare with the REST API. One number folder per number; it never has a description, so it never needs a new
+  name.
 - **Subfolder** `YYYY-MM-DD_<run id>_<sha7>_<description>`, one per run of the publish workflow: the render
   date, the GitHub Actions run id (unique, so subfolders never collide; it also gives the link to the run), the
   first 7 characters of the rendered commit, and a short description in lowercase `a-z0-9` words joined by
@@ -59,7 +62,9 @@ Rules for people and AI agents working here, including example runs and the remo
   Every image in the subfolder must be in that table with the same hash: reviewers may delete images from an
   evidence pull request, never add them.
 
-Folders are never renamed or moved, and everything merged is kept: links keep working.
+Evidence is never changed or renamed, and everything merged is kept: links keep working. The only move the checks
+accept is one from a number folder at the repository root into `evidence/` that keeps every file's bytes, number
+folder, subfolder and file name, in a repository pull request that also updates any link to the old place.
 
 ## How evidence gets in
 
@@ -74,11 +79,14 @@ The workflow [**Publish evidence**](.github/workflows/publish-evidence.yml) brin
    checks it, writes the subfolder with its `README.md` and validates everything with the same validator as the
    checks before it pushes anything. A run is never re-run: its run id names the subfolder, so a new run is
    started instead.
-2. **A pull request opens** from a new branch `evidence/<top-level folder>/<subfolder>`, made of two commits: the
-   images with the subfolder's `README.md`, then that `README.md` with the link to the pull request. Its title is
+2. **A pull request opens** from a new branch `evidence/<number folder>/<subfolder>`, named like the subfolder it
+   adds and made of two commits: the images with the subfolder's `README.md`, then that `README.md` with the link
+   to the pull request. Its title is
    `test(evidence): <description> (saltboard/saltboard#<number>)` and its description names the pull request or
-   issue, the rendered commit, the render settings and the run. Pull requests opened by the workflow's token
-   start no `pull_request` runs, so the workflow starts the [checks](#checks) on the branch itself.
+   issue, the rendered commit, the render settings and the run. The pull request starts a run of the
+   [checks](#checks) that waits for approval, because the workflow's token (`github-actions[bot]`) counts as an
+   outside contributor; the workflow approves exactly that run. If it cannot, it warns and a maintainer clicks
+   **Approve and run** on the pull request.
 3. **Review.** The images are checked in that pull request; unwanted images are deleted from it before merging.
 4. **Squash merge** puts the chosen images on `main` in one commit. Closing without merging discards them.
 5. **Links** from comments in `saltboard/saltboard` always point to files on **`main`** of this repository, added
@@ -103,9 +111,8 @@ requests that the workflow opened from an `evidence/` branch.
 
 ## Checks
 
-The workflow [`checks.yml`](.github/workflows/checks.yml) runs on every pull request, with no path filters,
-and on `workflow_dispatch` for pull requests that the publish workflow opens (they trigger no `pull_request`
-runs). Its jobs are meant as the required checks of ruleset `main`, which names them by job name:
+The workflow [`checks.yml`](.github/workflows/checks.yml) runs on every pull request (`pull_request`), with no
+path filters. Its jobs are the required checks of ruleset `main`, which names them by job name:
 
 | Check | What it does |
 |---|---|
@@ -116,8 +123,8 @@ runs). Its jobs are meant as the required checks of ruleset `main`, which names 
 
 **Two kinds of pull requests**, never mixed in one:
 
-- an **evidence pull request** only adds files in new subfolders of evidence folders. The check validates the
-  folder and file names, one top-level folder per number and its type in `saltboard/saltboard`, one subfolder per
+- an **evidence pull request** only adds files in new subfolders in `evidence/`. The check validates the
+  folder and file names, one number folder per number and its type in `saltboard/saltboard`, one subfolder per
   run, one `README.md` per subfolder and nothing else, each PNG (signature, chunk structure and CRCs, pixel data
   that decodes, no metadata chunks such as `tEXt`, `iTXt`, `zTXt`, `eXIf`, `tIME`, `gAMA`, `iCCP`, nor any other
   chunk outside the PNG pixel and colour chunks), the hashes in the subfolder's `README.md` and that its table
@@ -127,7 +134,10 @@ runs). Its jobs are meant as the required checks of ruleset `main`, which names 
   14 days). Evidence already on `main` is never changed;
 - a **repository pull request** changes anything else (workflows, the validator, `README.md`, …) and is merged by
   a maintainer after review. The structure check passes it at once. Deleting evidence from `main` (the removal
-  procedure in [AGENTS.md](AGENTS.md#removing-evidence)) is a repository pull request too.
+  procedure in [AGENTS.md](AGENTS.md#removing-evidence)) is a repository pull request too, and so is moving
+  evidence into `evidence/` with `git mv`: each file it adds there must be byte-identical to a file it deletes
+  from the same number folder, subfolder and file name at the repository root; anything else added in `evidence/` makes it an
+  evidence pull request mixed with other changes, which fails.
 
 ### Limits
 
@@ -150,4 +160,4 @@ new media repository.
 
 [Apache-2.0](LICENSE), as `saltboard/saltboard`, for the files and the images. Licence information follows
 [REUSE](https://reuse.software): SPDX headers in files that can hold a comment, [`REUSE.toml`](REUSE.toml) for the
-others, including every evidence folder.
+others, including everything in `evidence/`.
