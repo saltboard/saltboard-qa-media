@@ -897,6 +897,195 @@ class FetchArtifactsTest(unittest.TestCase):
             ce.fetch_artifacts(pathlib.Path("."), "main", "b" * 40, mock.Mock(), MEDIA, pathlib.Path("/tmp/x"))
 
 
+class GitHistoryTest(unittest.TestCase):
+    """Pull requests in real git repositories, generated here: an `origin` that keeps every pull request's head
+    under refs/pull/<n>/head, as GitHub does, and clones of it as the checks' checkout. After a squash merge the
+    head branch is deleted and main moves on, so a new clone lacks the head; the check fetches it by SHA and gives
+    the same result as before the merge."""
+
+    SUB2 = "2026-12-14_49100000002_5b7a7c0_week-en"
+
+    def setUp(self):
+        self.tmp = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.origin = self.tmp / "origin.git"
+        self.work = self.tmp / "work"
+        self.pulls = 0
+        self.git(self.tmp, "init", "-q", "--bare", "-b", "main", str(self.origin))
+        # GitHub serves any commit of the repository by SHA, also one only a pull request ref holds.
+        self.git(self.origin, "config", "uploadpack.allowReachableSHA1InWant", "true")
+        self.git(self.tmp, "init", "-q", "-b", "main", str(self.work))
+        self.git(self.work, "remote", "add", "origin", str(self.origin))
+        self.write("README.md", b"# Media\n")
+        self.write("tools/check.py", b"print()\n")
+        self.base = self.commit("ci: start")
+        self.git(self.work, "push", "-q", "origin", "main")
+
+    @staticmethod
+    def git(repo, *args) -> str:
+        return subprocess.run(["git", "-C", str(repo), "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                               "-c", "commit.gpgsign=false", *args], check=True, capture_output=True,
+                              text=True).stdout.strip()
+
+    def write(self, path, data: bytes, executable=False):
+        file = self.work / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(data)
+        file.chmod(0o755 if executable else 0o644)
+
+    def commit(self, message) -> str:
+        self.git(self.work, "add", "-A")
+        self.git(self.work, "commit", "-q", "--allow-empty", "-m", message)
+        return self.git(self.work, "rev-parse", "HEAD")
+
+    def pull_request(self, change, branch=None) -> tuple[str, str]:
+        """A pull request from the current main: `change` edits the work tree; its head is pushed to
+        refs/pull/<n>/head and, with `branch`, to that branch. Returns base and head."""
+        self.git(self.work, "checkout", "-q", "main")
+        base = self.git(self.work, "rev-parse", "HEAD")
+        self.git(self.work, "checkout", "-q", "--detach")
+        change()
+        head = self.commit("test(evidence): change")
+        self.pulls += 1
+        self.git(self.work, "push", "-q", "origin", f"HEAD:refs/pull/{self.pulls}/head")
+        if branch:
+            self.git(self.work, "push", "-q", "origin", f"HEAD:refs/heads/{branch}")
+        self.git(self.work, "checkout", "-q", "main")
+        return base, head
+
+    def add_evidence(self, files):
+        for file in files:
+            self.write(file.path, file.read())
+
+    def clone(self, name) -> pathlib.Path:
+        """A checkout like the checks' one: every branch of origin, no pull request refs."""
+        path = self.tmp / name
+        self.git(self.tmp, "clone", "-q", "--no-local", str(self.origin), str(path))
+        return path
+
+    def check(self, repo, base, head, **kwargs) -> ce.Report:
+        return ce.check_pull_request(repo, base, head, FakeGitHub(), SOURCE, MEDIA, today=TODAY, **kwargs)
+
+    def merge(self, head):
+        """Squash merges `head` into main, moves main on and deletes the branch, as after a merged pull request."""
+        self.git(self.work, "checkout", "-q", "main")
+        self.git(self.work, "read-tree", "-u", "--reset", head)
+        self.commit("test(evidence): squash")
+        self.write("README.md", b"# Media, later\n")
+        self.commit("docs: later")
+        self.git(self.work, "push", "-q", "origin", "main")
+
+    def test_same_result_after_merge(self):
+        base, head = self.pull_request(lambda: self.add_evidence(evidence()), branch="evidence")
+        opened = self.clone("open")
+        self.assertTrue(ce.has_commit(opened, head))
+        before = self.check(opened, base, head)
+        self.assertEqual(before.errors, [])
+        self.assertIn("Evidence PR: 3 file(s) valid.", before.notices)
+
+        self.merge(head)
+        self.git(self.work, "push", "-q", "origin", "--delete", "evidence")
+        merged = self.clone("merged")
+        self.assertFalse(ce.has_commit(merged, head))
+        with self.assertRaises(ce.CheckError):
+            ce.git(merged, "diff", "--raw", f"{base}...{head}")
+        after = self.check(merged, base, head)
+        self.assertEqual((after.errors, after.warnings, after.notices),
+                         (before.errors, before.warnings, before.notices))
+        self.assertTrue(ce.has_commit(merged, head))
+
+        # The artifacts step: the run's commit is checked against the history of base.
+        github = mock.Mock()
+        github.publish_run.return_value = publish_run(head_sha=base)
+        github.run_artifact.return_value = artifact_answer()["artifacts"][0]
+        github.download_artifact.side_effect = lambda media, artifact, destination: destination
+        found = ce.fetch_artifacts(self.clone("artifacts"), base, head, github, MEDIA, self.tmp / "zips")
+        self.assertEqual(found, {RUN_ID: self.tmp / "zips" / f"{RUN_ID}.zip"})
+        github.publish_run.return_value = publish_run(head_sha=head)
+        with self.assertRaisesRegex(ce.CheckError, "not on main"):
+            ce.fetch_artifacts(self.clone("artifacts2"), base, head, github, MEDIA, self.tmp / "zips")
+
+    def test_pull_info_fetches_the_commits(self):
+        base, head = self.pull_request(lambda: self.add_evidence(evidence()))
+        repo = self.clone("checkout")
+        self.assertFalse(ce.has_commit(repo, head))
+        event = self.tmp / "event.json"
+        event.write_text(json.dumps({"pull_request": {"number": 1, "title": "t", "base": {"sha": base},
+                                                      "head": {"sha": head}}}))
+        environment = {"GITHUB_EVENT_NAME": "pull_request", "GITHUB_EVENT_PATH": str(event),
+                       "SOURCE_REPOSITORY": SOURCE, "MEDIA_REPOSITORY": MEDIA}
+        with mock.patch.dict(ce.os.environ, environment), mock.patch("sys.stdout"):
+            self.assertEqual(ce.main(["pull-info", "--output", str(self.tmp / "pull.json"), "--repo", str(repo)]), 0)
+        self.assertTrue(ce.has_commit(repo, head))
+        self.assertIn(head, self.git(repo, "log", "--format=%H", f"{base}..{head}"))
+
+    def test_missing_commits_fail(self):
+        repo = self.clone("checkout")
+        with self.assertRaises(ce.CheckError):
+            ce.ensure_commits(repo, self.base, "e" * 40)
+        with self.assertRaises(ce.CheckError):
+            self.check(repo, self.base, "e" * 40)
+        for rev in ("main", self.base[:12], self.base.upper()):
+            with self.subTest(rev), self.assertRaisesRegex(ce.CheckError, "not a full commit SHA"):
+                ce.ensure_commits(repo, rev)
+        # A SHA that origin serves but that is no commit: the fetch succeeds, the commit is still missing.
+        tree = self.git(repo, "rev-parse", f"{self.base}^{{tree}}")
+        with self.assertRaisesRegex(ce.CheckError, "cannot be fetched"):
+            ce.ensure_commits(repo, tree)
+        self.git(repo, "remote", "remove", "origin")
+        with self.assertRaises(ce.CheckError):
+            ce.ensure_commits(repo, "f" * 40)
+
+    def test_changes_from_git(self):
+        """Each kind of change of a pull request reaches the check from a checkout that lacks its head."""
+        _, head = self.pull_request(lambda: self.add_evidence(evidence()))
+        self.merge(head)
+        old = f"{ROOT}/{TOP}/{SUB}"
+        new = evidence(sub=self.SUB2, run_id="49100000002")
+        image = new[0].path
+
+        def symlink():
+            self.add_evidence(new)
+            (self.work / image).unlink()
+            (self.work / image).symlink_to(pathlib.Path(new[1].path).name)
+
+        def executable():
+            self.add_evidence(new)
+            (self.work / image).chmod(0o755)
+
+        def unlisted():
+            self.add_evidence(new)
+            self.write(f"{ROOT}/{TOP}/{self.SUB2}/today_typical-day_loaded_pl_fs100_360x800_dark.png", png(seed=9))
+
+        def type_change():
+            (self.work / old / IMAGE_NAMES[0]).unlink()
+            (self.work / old / IMAGE_NAMES[0]).symlink_to(IMAGE_NAMES[1])
+
+        cases = [
+            ("symbolic link", symlink, "not a plain file"),
+            ("executable", executable, "not a plain file"),
+            ("unlisted image", unlisted, "is not in the file table"),
+            ("modified evidence", lambda: self.write(f"{old}/README.md", b"# Changed\n"), "changed in place"),
+            ("type change", type_change, "changed in place"),
+            ("file added to a subfolder on main",
+             lambda: self.write(f"{old}/today_typical-day_loaded_pl_fs100_360x800_dark.png", png(seed=9)),
+             "already on main"),
+            ("mixed", lambda: (self.add_evidence(new), self.write("tools/check.py", b"print(1)\n")),
+             "evidence PRs and repository PRs are separate"),
+        ]
+        for name, change, message in cases:
+            with self.subTest(name):
+                base, head = self.pull_request(change)
+                self.assertIn(message, errors(self.check(self.clone(f"c{self.pulls}"), base, head)))
+
+        base, head = self.pull_request(lambda: (self.work / old / IMAGE_NAMES[0]).unlink())
+        report = self.check(self.clone("removal"), base, head)
+        self.assertTrue(report.ok)
+        self.assertIn("removal procedure", report.notices[1])
+        base, head = self.pull_request(lambda: self.add_evidence(new))
+        report = self.check(self.clone("valid"), base, head)
+        self.assertEqual(report.errors, [])
+
+
 class NoCacheTest(unittest.TestCase):
     def test_refused(self):
         cases = {
