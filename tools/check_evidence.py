@@ -8,9 +8,12 @@ repository size budget) and is used by the required check ("Evidence structure" 
 and by the job that publishes evidence, so the rules exist once. Commands:
 
 - `pull-info --output FILE`: writes the number, title, base and head of the pull request a `pull_request` check run
-  is for, as JSON, from the event.
+  is for, as JSON, from the event, and fetches its base and head commits when the checkout lacks them (after the
+  merge the head is no longer on a branch).
 - `pull-request --base REV --head REV`: classifies the changes of a pull request (merge base of `REV`s to `--head`)
   as an evidence PR or a repository PR, fails a PR that mixes both and validates the evidence of an evidence PR.
+  `pull-request` and `artifacts` fetch commits the checkout lacks by SHA from `origin`, so a pull request gets the
+  same result before and after its merge.
 - `directory --root DIR`: validates the evidence below `DIR` (laid out like the repository, so in `DIR/evidence/`)
   as new evidence, for the publish job before it pushes anything. `--base-tree-json FILE` takes the repository's
   tree (`GET /repos/{media}/git/trees/main?recursive=1`) so subfolders and run ids already on `main` are refused too.
@@ -818,8 +821,34 @@ def git(repo: pathlib.Path, *args: str) -> bytes:
         raise CheckError(f"git {' '.join(args[:2])} failed: {message}") from None
 
 
+def has_commit(repo: pathlib.Path, rev: str) -> bool:
+    """Whether `repo` holds the commit `rev`."""
+    result = subprocess.run(["git", "-C", str(repo), "cat-file", "-e", "--end-of-options", f"{rev}^{{commit}}"],
+                            capture_output=True, check=False)
+    return result.returncode == 0
+
+
+def ensure_commits(repo: pathlib.Path, *revs: str) -> None:
+    """Fetches the commits `revs` (full SHAs) that `repo` lacks from its remote `origin`, by SHA, with their
+    history. The checkout of a pull request holds its head only while the pull request is open; after the merge its
+    branch is gone, and GitHub keeps the head reachable under `refs/pull/<n>/head`. Comparing the same commits gives
+    a pull request the same result before and after its merge. A commit that cannot be fetched stops the check."""
+    for rev in revs:
+        if not FULL_SHA.fullmatch(rev):
+            raise CheckError(f"{show(rev)} is not a full commit SHA")
+    missing = [rev for rev in dict.fromkeys(revs) if not has_commit(repo, rev)]
+    if not missing:
+        return
+    git(repo, "fetch", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--quiet", "origin", *missing)
+    for rev in missing:
+        if not has_commit(repo, rev):
+            raise CheckError(f"the commit {rev} cannot be fetched from origin")
+
+
 def changed_paths(repo: pathlib.Path, base: str, head: str) -> list[Change]:
-    """The changes from the merge base of `base` and `head` to `head`, without rename detection."""
+    """The changes from the merge base of `base` and `head` to `head`, without rename detection. Commits that `repo`
+    lacks are fetched first (ensure_commits)."""
+    ensure_commits(repo, base, head)
     return parse_raw_diff(git(repo, "diff", "--raw", "-z", "--no-renames", "--no-abbrev", "--no-ext-diff",
                               f"{base}...{head}", "--"))
 
@@ -1087,6 +1116,7 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     info = commands.add_parser("pull-info", help="write the pull request of this check run as JSON")
     info.add_argument("--output", required=True, type=pathlib.Path)
+    info.add_argument("--repo", default=".", type=pathlib.Path)
     for name in ("pull-request", "directory"):
         command = commands.add_parser(name)
         if name == "pull-request":
@@ -1117,6 +1147,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.command == "pull-info":
                 result = pull_info(os.environ.get("GITHUB_EVENT_NAME", ""),
                                    pathlib.Path(os.environ.get("GITHUB_EVENT_PATH", "")))
+                ensure_commits(args.repo, result["base"], result["head"])
                 args.output.write_text(json.dumps(result), encoding="utf-8")
                 print(f"Pull request #{result['number']}: base {result['base']}, head {result['head']}.")
                 return 0

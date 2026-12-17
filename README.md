@@ -110,7 +110,11 @@ requests that the workflow opened from an `evidence/` branch.
 ## Checks
 
 The workflow [`checks.yml`](.github/workflows/checks.yml) runs on every pull request (`pull_request`), with no
-path filters. Its jobs are the required checks of ruleset `main`, which names them by job name:
+path filters. Its jobs are the required checks of ruleset `main`, which names them by job name. They also run when
+a merged or closed pull request is edited, and give the same result as before: the checks compare the pull
+request's base and head commits, and fetch them by SHA when the checkout lacks them (after the merge the head is on
+no branch). The check of an evidence pull request also downloads its run's artifact again, so after 30 days it
+fails with "expired".
 
 | Check | What it does |
 |---|---|

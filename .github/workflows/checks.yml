@@ -12,6 +12,10 @@ name: Checks
 # github-actions[bot] counts as an outside contributor; the publish job approves exactly that run
 # (tools/publish_evidence.py, `approve_checks`), and if it cannot, a maintainer clicks "Approve and run".
 #
+# They also run when a closed pull request is edited. Its head is then on no branch of the checkout, so the "Pull
+# request" step (tools/check_evidence.py pull-info) fetches the base and head commits by SHA when they are missing:
+# a pull request gets the same result before and after its merge.
+#
 # Security: read-only token, no secrets, no Actions cache, no `pull_request_target` or `issue_comment`. Event values
 # reach the shell only through the event file and environment variables.
 
@@ -93,7 +97,9 @@ jobs:
         run: python3 -I tools/check_evidence.py pull-info --output "$RUNNER_TEMP/pull.json"
 
       - name: Check
+        # The commits are listed before the loop, so a failing `git log` fails the check.
         run: |
+          set -euo pipefail
           TITLE=$(jq -r .title "$RUNNER_TEMP/pull.json")
           BASE=$(jq -r .base "$RUNNER_TEMP/pull.json")
           HEAD=$(jq -r .head "$RUNNER_TEMP/pull.json")
@@ -104,14 +110,16 @@ jobs:
             echo "Expected: type(scope)!: description, e.g. 'feat(today): add weight card'."
             fail=1
           fi
+          commits=$(git log --format='%h %s' "$BASE..$HEAD")
           while IFS= read -r line; do
+            [ -n "$line" ] || continue
             sha=${line%% *}; subject=${line#* }
             case "$subject" in Merge\ *|Revert\ *|fixup!\ *|squash!\ *|amend!\ *) continue ;; esac
             if ! printf '%s' "$subject" | grep -qE "$re"; then
               echo "::error::Commit $sha is not a Conventional Commit: '$subject'"
               fail=1
             fi
-          done < <(git log --format='%h %s' "$BASE..$HEAD")
+          done <<< "$commits"
           exit "$fail"
 
   tests:
