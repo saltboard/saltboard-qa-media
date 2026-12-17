@@ -1024,8 +1024,13 @@ class GitHistoryTest(unittest.TestCase):
             ce.ensure_commits(repo, self.base, "e" * 40)
         with self.assertRaises(ce.CheckError):
             self.check(repo, self.base, "e" * 40)
-        with self.assertRaisesRegex(ce.CheckError, "not a full commit SHA"):
-            ce.ensure_commits(repo, "main")
+        for rev in ("main", self.base[:12], self.base.upper()):
+            with self.subTest(rev), self.assertRaisesRegex(ce.CheckError, "not a full commit SHA"):
+                ce.ensure_commits(repo, rev)
+        # A SHA that origin serves but that is no commit: the fetch succeeds, the commit is still missing.
+        tree = self.git(repo, "rev-parse", f"{self.base}^{{tree}}")
+        with self.assertRaisesRegex(ce.CheckError, "cannot be fetched"):
+            ce.ensure_commits(repo, tree)
         self.git(repo, "remote", "remove", "origin")
         with self.assertRaises(ce.CheckError):
             ce.ensure_commits(repo, "f" * 40)
