@@ -31,7 +31,8 @@ SHA = "e89bdb3" + "0" * 33
 RUN_ID = "49100000042"
 TODAY = datetime.date(2026, 12, 20)
 SETTINGS = {"screen": "activities", "data_set": "typical-day", "state": "loaded", "app_settings": "",
-            "languages": "de, pl, fr, en", "system": "font_scale=1.0 screen=411x914 density=xxhdpi theme=light"}
+            "languages": "de, pl, fr, en", "system": "font_scale=1.0 screen=411x914 density=xxhdpi theme=light",
+            "seed": "", "values": "", "scroll_to": ""}
 CONTEXT = {"GITHUB_REF": "refs/heads/main", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_RUN_ID": RUN_ID}
 
 
@@ -145,7 +146,11 @@ class SettingsTest(unittest.TestCase):
         for changes in ({}, {"app_settings": "use_floating_bar=on, units=imperial clock_format=24h"},
                         {"languages": "all"}, {"languages": "zh-Hans pt-BR,en-XA"},
                         {"system": "font_scale=0.85,2.0;screen=360x800dp theme=light,dark battery_saver=on"},
-                        {"system": ""}, {"state": "429"}, {"screen": "metric-heart-rate"}):
+                        {"system": ""}, {"state": "429"}, {"screen": "metric-heart-rate"},
+                        {"seed": "random"}, {"seed": "0"}, {"seed": "999999999"},
+                        {"values": "steps=123456, resting_hr=38 sleep_score=0,weight_kg=72.5"},
+                        {"scroll_to": "top, body-battery end,1800"}, {"scroll_to": "1800dp"},
+                        {"screen": "activities-filtered"}, {"screen": "licence-text"}):
             with self.subTest(changes=changes):
                 self.assertEqual(pe.validate_settings({**SETTINGS, **changes})[1], [])
 
@@ -162,6 +167,12 @@ class SettingsTest(unittest.TestCase):
             {"app_settings": "a=b\nc=d"}, {"app_settings": "x=www.example.com"},
             {"system": "theme"}, {"system": "theme=light,,dark"}, {"system": "theme=light|dark"},
             {"system": "x" * 300},
+            {"seed": "RANDOM"}, {"seed": "-1"}, {"seed": "1234567890"}, {"seed": "1e9"}, {"seed": "12 34"},
+            {"values": "steps"}, {"values": "steps=-1"}, {"values": "Steps=1"}, {"values": "steps=1e9"},
+            {"values": "steps=1;sleep_score=2"}, {"values": "steps=`1`"}, {"values": "a=1.2345"},
+            {"scroll_to": "Weight"}, {"scroll_to": "body_battery"}, {"scroll_to": "a--b"}, {"scroll_to": ","},
+            {"scroll_to": "x" * 33}, {"scroll_to": ",".join(f"card-{i}" for i in range(11))},
+            {"scroll_to": "end;top"},
         ]
         for changes in bad:
             with self.subTest(changes=changes):
@@ -182,6 +193,14 @@ class SettingsTest(unittest.TestCase):
         # A later item replaces an earlier one, as in the render.
         self.assertEqual(pe.image_count({**SETTINGS, "system": "theme=light,dark theme=dark"}), 4)
         self.assertEqual(pe.image_count({**SETTINGS, "system": ""}), 4)
+        # Each scroll position is one image more; top, 0 and a repeat are one position, as in the render.
+        self.assertEqual(pe.image_count({**SETTINGS, "scroll_to": "top, 0, weight, end, 1800, 1800dp, end"}), 4 * 4)
+        self.assertEqual(pe.image_count({**SETTINGS, "scroll_to": ""}), 4)
+
+    def test_scroll_positions(self):
+        self.assertEqual(pe.scroll_positions(""), [None])
+        self.assertEqual(pe.scroll_positions("top, body-battery end,1800, 01800dp, 0"),
+                         [None, "body-battery", "end", "1800dp"])
 
     def test_default_description(self):
         self.assertEqual(pe.default_description(SETTINGS), "activities-de-pl-fr-en")
@@ -353,6 +372,22 @@ class ResolveTest(unittest.TestCase):
         self.assertEqual(self.resolve(inputs(languages=long_languages, description="all-languages")).description,
                          "all-languages")
 
+    def test_random_seed_is_picked_once(self):
+        p = pe.resolve(inputs(seed="random"), FakeGitHub(pulls={186: pull_request(
+            "closed", merged_at="2026-12-14T10:00:00Z", merge_commit_sha=self.MERGE)}),
+            lambda: FakeCommits({"main": self.MAIN}, {self.MAIN, self.MERGE}), SOURCE, MEDIA, TODAY,
+            pick_seed=lambda: "4242")
+        self.assertEqual(p.settings["seed"], "4242")
+        self.assertEqual(self.resolve(inputs(seed="17")).settings["seed"], "17")
+        self.assertEqual(self.resolve(inputs()).settings["seed"], "")
+        for _ in range(20):
+            self.assertTrue(1 <= int(pe.random_seed()) <= pe.MAX_SEED)
+
+    def test_scroll_positions_count_against_the_limit(self):
+        with self.assertRaisesRegex(pe.InputError, "64 images"):
+            self.resolve(inputs(languages="en ar de pl", system="theme=light,dark",
+                                scroll_to="top, 1000, 2000, 3000, 4000, 5000, 6000, end"))
+
     def test_existing_subfolder_or_branch(self):
         for pattern in (r".*/contents/.*", r".*/git/ref/heads/.*"):
             github = FakeGitHub(pulls={186: pull_request("open", head="c" * 40)},
@@ -420,10 +455,20 @@ class ArtifactTest(unittest.TestCase):
             ({name: png(seed=i) for i, name in enumerate(
                 f"activities_typical-day_loaded_en_fs{85 + i}_411x914_light.png" for i in range(51))}, "51 images"),
             ({"sub/" + image_names(1)[0]: png()}, "flat regular file"),
+            ({image_names(1)[0].replace(".png", "_at-weight.png"): png()}, "scroll position"),
         ]
         for files, message in cases:
             with self.subTest(message=message), self.assertRaisesRegex(ce.CheckError, message):
                 self.read(files)
+
+    def test_scroll_positions(self):
+        base = "activities_typical-day_loaded_en_fs100_411x914_light"
+        files = {f"{base}.png": png(seed=1), f"{base}_at-weight.png": png(seed=2), f"{base}_at-1800dp.png": png(seed=3)}
+        p = plan(settings={**SETTINGS, "scroll_to": "top weight 1800"})
+        self.assertEqual(self.read(files, p), files)
+        # Without the top among the positions, an image at the top is not of this run.
+        with self.assertRaisesRegex(ce.CheckError, "scroll position"):
+            self.read(files, plan(settings={**SETTINGS, "scroll_to": "weight, 1800"}))
 
 
 class PushTest(unittest.TestCase):

@@ -248,8 +248,14 @@ class NameTest(unittest.TestCase):
             "week_typical-day_cold-start_zh-Hans_fs85_411x914_light.png",
             "settings_empty-account_failed_pt-BR_fs115_2400x2400_light.png",
             "login_typical-day_offline_en-XA_fs100_240x240_dark.png",
+            "week_typical-day_loaded_en_fs100_411x914_light_at-body-battery.png",
+            "settings_typical-day_loaded_en_fs100_411x914_dark_at-end.png",
+            "settings_typical-day_loaded_en_fs100_411x914_dark_at-1800dp.png",
         ):
             self.assertTrue(ce.IMAGE.fullmatch(name), name)
+        self.assertEqual(ce.IMAGE.fullmatch("week_typical-day_loaded_en_fs100_411x914_light_at-weight.png")["scroll"],
+                         "weight")
+        self.assertIsNone(ce.IMAGE.fullmatch("week_typical-day_loaded_en_fs100_411x914_light.png")["scroll"])
         for name in (
             "today_typical-day_loaded_ar_fs200_360x800_dark.PNG",
             "today_typical-day_loaded_ar_fs200_360x800_dim.png",
@@ -260,6 +266,10 @@ class NameTest(unittest.TestCase):
             "today_typical-day_loaded_ar_fs200_360x800_dark.jpg",
             "today_typical-day_loaded_ar_fs200_360X800_dark.png",
             "today_typical-day_loaded_ar_fs２00_360x800_dark.png",
+            "week_typical-day_loaded_en_fs100_411x914_light_at-.png",
+            "week_typical-day_loaded_en_fs100_411x914_light_at-Weight.png",
+            "week_typical-day_loaded_en_fs100_411x914_light_weight.png",
+            "week_typical-day_loaded_en_fs100_411x914_light_at-body_battery.png",
         ):
             self.assertFalse(ce.IMAGE.fullmatch(name), name)
 

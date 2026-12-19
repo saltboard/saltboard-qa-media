@@ -63,14 +63,16 @@ The inputs:
   pull request closed without merging needs a `ref`. A given `ref` always wins.
 - **`description`** (optional): at most 5 words in lowercase `a-z0-9` joined by hyphens; it names the subfolder
   and the PR title. Empty: built from the screen and languages.
-- **Render settings**: `screen`, `data_set`, `state`, `app_settings`, `languages`, `system`. Their values are
-  described in one place only, the main repository's
+- **Render settings**: `screen`, `data_set`, `state`, `app_settings`, `languages`, `system`, `seed`, `values`,
+  `scroll_to`. Their values are described in one place only, the main repository's
   [`android/docs/qa-screenshots.md`](https://github.com/saltboard/saltboard/blob/main/android/docs/qa-screenshots.md).
+  This workflow only checks their grammar; `seed=random` is replaced here by the number it picks, so the subfolder
+  `README.md` and the pull request record the seed that rendered the images.
 
 Each run opens one evidence pull request; its description states what was rendered and why. A failed run is not
 re-run: its run id names the subfolder, so a new run is started instead. A run renders at most 50 images: more are
-refused before rendering when the inputs give the count, and with `languages=all`, whose count only the render
-knows, by the validator before anything is pushed.
+refused before rendering when the inputs give the count (each `scroll_to` position is one image more), and with
+`languages=all`, whose count only the render knows, by the validator before anything is pushed.
 
 **Fork pull requests.** Rendering a pull request runs its code. Before starting a run for a pull request from a
 fork, read its diff, as with "Approve and run".
