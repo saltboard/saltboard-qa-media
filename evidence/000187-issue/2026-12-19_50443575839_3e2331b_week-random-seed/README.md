@@ -5,6 +5,7 @@
 - **Why this commit:** `main` when the run started (an issue renders `main`)
 - **Render workflow:** `saltboard/saltboard/.github/workflows/qa-render.yml@main`
 - **Run:** <https://github.com/saltboard/saltboard-qa-media/actions/runs/50443575839>
+- **Evidence pull request:** <https://github.com/saltboard/saltboard-qa-media/pull/90>
 - **Rendered on:** 2026-12-19 (UTC)
 
 ## Render settings
