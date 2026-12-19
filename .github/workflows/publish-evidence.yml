@@ -65,6 +65,18 @@ on:
         description: "Phone: font_scale, screen (WxH dp), density, theme, battery_saver, reduce_transparency"
         type: string
         default: font_scale=1.0 screen=411x914 density=xxhdpi theme=light
+      seed:
+        description: "Seed of the synthetic values: empty = from the date, random, or a number (0 to 999999999)"
+        type: string
+        default: ""
+      values:
+        description: "Explicit values, key=value by commas (e.g. steps=123456, resting_hr=38)"
+        type: string
+        default: ""
+      scroll_to:
+        description: "Scroll positions, one image each: top, end, an offset in dp or a card key (e.g. weight, end)"
+        type: string
+        default: ""
 
 permissions: {}
 
@@ -108,6 +120,9 @@ jobs:
           INPUT_APP_SETTINGS: ${{ inputs.app_settings }}
           INPUT_LANGUAGES: ${{ inputs.languages }}
           INPUT_SYSTEM: ${{ inputs.system }}
+          INPUT_SEED: ${{ inputs.seed }}
+          INPUT_VALUES: ${{ inputs.values }}
+          INPUT_SCROLL_TO: ${{ inputs.scroll_to }}
         run: python3 -I tools/publish_evidence.py resolve
 
   render:

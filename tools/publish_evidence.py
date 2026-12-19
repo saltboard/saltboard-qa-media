@@ -33,6 +33,7 @@ import json
 import os
 import pathlib
 import re
+import secrets
 import subprocess
 import sys
 import time
@@ -63,7 +64,7 @@ APPROVE_BY_HAND = ("a maintainer approves the Checks run on the pull request (\"
                    "workflows to run\" in its checks)")
 
 # The render settings, in the order of android/docs/qa-screenshots.md.
-SETTINGS_KEYS = ("screen", "data_set", "state", "app_settings", "languages", "system")
+SETTINGS_KEYS = ("screen", "data_set", "state", "app_settings", "languages", "system", "seed", "values", "scroll_to")
 MAX_INPUT_LENGTH = 256
 DESCRIPTION = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+){0,4}")
 CHOICE = re.compile(ce._WORD)
@@ -73,6 +74,15 @@ LANGUAGE = re.compile(r"[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*")
 APP_SETTING = re.compile(r"[a-z][a-z0-9_]{0,63}=[A-Za-z0-9._-]{1,64}")
 SYSTEM_SETTING = re.compile(r"[a-z][a-z0-9_]{0,31}=[A-Za-z0-9.]{1,16}(?:,[A-Za-z0-9.]{1,16})*")
 RUN_ID = re.compile(r"[1-9][0-9]{0,19}")
+# `seed`: empty, `random` (resolved to a number here, so the plan, README.md and pull request record it) or a number.
+SEED = re.compile(r"random|[0-9]{1,9}")
+MAX_SEED = 999_999_999
+# `values`: key=value items of numbers.
+VALUE = re.compile(r"[a-z][a-z0-9_]{0,31}=[0-9]{1,6}(?:\.[0-9]{1,3})?")
+# `scroll_to`: positions (top, end, an offset in dp, a card key), one image each.
+SCROLL_POSITION = re.compile(ce._WORD)
+MAX_SCROLL_POSITION_LENGTH = 32
+MAX_SCROLL_POSITIONS = 10
 # Why a commit was rendered: the `ref` input, or the default for the number's type and state.
 REASONS = ("ref", "head", "merge", "main")
 
@@ -128,10 +138,42 @@ def validate_settings(raw: dict[str, str]) -> tuple[dict[str, str], list[str]]:
                    or not all(SYSTEM_SETTING.fullmatch(item) for item in _items(system, "; "))):
         problems.append("system: key=value items separated by spaces or ';', values of letters, digits and '.', "
                         "lists joined by commas")
+    if settings["seed"] and not SEED.fullmatch(settings["seed"]):
+        problems.append(f"seed: empty, 'random' or a number from 0 to {MAX_SEED}")
+    values = settings["values"]
+    if values and (not re.fullmatch(r"[a-z0-9_.=, ]+", values)
+                   or not all(VALUE.fullmatch(item) for item in _items(values, ", "))):
+        problems.append("values: key=value items separated by commas or spaces; keys of lowercase letters, digits and "
+                        "'_', values that are numbers")
+    scroll_to = settings["scroll_to"]
+    if scroll_to and (not re.fullmatch(r"[a-z0-9, -]+", scroll_to) or not _items(scroll_to, ", ")
+                      or not all(SCROLL_POSITION.fullmatch(item) and len(item) <= MAX_SCROLL_POSITION_LENGTH
+                                 for item in _items(scroll_to, ", "))
+                      or len(scroll_positions(scroll_to)) > MAX_SCROLL_POSITIONS):
+        problems.append(f"scroll_to: at most {MAX_SCROLL_POSITIONS} positions separated by commas or spaces, each "
+                        "top, end, an offset in dp or a card key in lowercase a-z0-9 words joined by hyphens")
     for key in SETTINGS_KEYS:
         if key not in {p.split(":")[0] for p in problems} and ce.LINK.search(settings[key]):
             problems.append(f"{key}: must not look like a link")
     return settings, problems
+
+
+def scroll_positions(scroll_to: str) -> list[str | None]:
+    """The distinct positions of `scroll_to` as the render names its images: None for the top (no `_at-` part), `end`,
+    `<n>dp` for an offset (digits are always an offset; the render refuses 0 and more than 20000), or the card key;
+    an empty setting is the top only."""
+    positions = []
+    for item in _items(scroll_to, ", "):
+        offset = re.fullmatch(r"([0-9]+)(?:dp)?", item)
+        if item == "top":
+            position = None
+        elif offset:
+            position = f"{int(offset[1])}dp"
+        else:
+            position = item
+        if position not in positions:
+            positions.append(position)
+    return positions or [None]
 
 
 def language_tags(languages: str) -> list[str]:
@@ -140,8 +182,9 @@ def language_tags(languages: str) -> list[str]:
 
 
 def image_count(settings: dict[str, str]) -> int | None:
-    """How many images the settings ask for (language x font scale x window x theme), or None for `all` languages,
-    whose number only the render knows. A key not given renders one value; a later item replaces an earlier one."""
+    """How many images the settings ask for (language x font scale x window x theme x scroll position), or None for
+    `all` languages, whose number only the render knows. A key not given renders one value; a later item replaces an
+    earlier one."""
     if settings["languages"] == "all":
         return None
     lists = {"font_scale": 1, "screen": 1, "theme": 1}
@@ -159,7 +202,8 @@ def image_count(settings: dict[str, str]) -> int | None:
             else:
                 distinct.add(value.lower().removesuffix("dp"))
         lists[key] = len(distinct)
-    return len(language_tags(settings["languages"])) * lists["font_scale"] * lists["screen"] * lists["theme"]
+    return (len(language_tags(settings["languages"])) * lists["font_scale"] * lists["screen"] * lists["theme"]
+            * len(scroll_positions(settings["scroll_to"])))
 
 
 def default_description(settings: dict[str, str]) -> str:
@@ -354,10 +398,17 @@ def check_run_context(env: dict[str, str]) -> None:
                             "Publish evidence run instead")
 
 
+def random_seed() -> str:
+    """A seed for `seed=random`: 1 to MAX_SEED."""
+    return str(secrets.randbelow(MAX_SEED) + 1)
+
+
 def resolve(
-    env: dict[str, str], github: ce.GitHub, commits_factory, source: str, media: str, today: datetime.date
+    env: dict[str, str], github: ce.GitHub, commits_factory, source: str, media: str, today: datetime.date,
+    pick_seed=random_seed,
 ) -> Plan:
-    """The plan of this run from its inputs. `commits_factory()` gives the SourceCommits."""
+    """The plan of this run from its inputs. `commits_factory()` gives the SourceCommits; `pick_seed()` the number
+    that replaces `seed=random`, so the render, the README.md and the pull request all name the same seed."""
     check_run_context(env)
     run_id = env.get("GITHUB_RUN_ID", "")
     if not RUN_ID.fullmatch(run_id):
@@ -366,6 +417,8 @@ def resolve(
     if problems:
         raise InputError("; ".join(problems))
     settings = {key: inputs[key] for key in SETTINGS_KEYS}
+    if settings["seed"] == "random":
+        settings["seed"] = pick_seed()
     description = inputs["description"] or default_description(settings)
     if not CHOICE.fullmatch(description) or len(description) > ce.MAX_DESCRIPTION_LENGTH:
         raise InputError(f"the description built from the screen and languages is longer than "
@@ -535,20 +588,22 @@ def create_commit(github: ce.GitHub, media: str, message: str, tree: str, parent
 
 def read_artifact(path: pathlib.Path, plan: Plan) -> dict[str, bytes]:
     """The PNGs of the run's artifact, which is untrusted: flat regular files within the size limits
-    (check_evidence.artifact_hashes), named by the file-name grammar with the plan's screen, data set and state, at
-    most MAX_IMAGES_PER_SUBFOLDER. The validator checks every image afterwards."""
+    (check_evidence.artifact_hashes), named by the file-name grammar with the plan's screen, data set, state and
+    scroll positions, at most MAX_IMAGES_PER_SUBFOLDER. The validator checks every image afterwards."""
     ce.artifact_hashes(path)
+    positions = scroll_positions(plan.settings["scroll_to"])
     images = {}
     with zipfile.ZipFile(path) as archive:
         for member in archive.infolist():
             match = ce.IMAGE.fullmatch(member.filename)
             if not match:
-                raise ce.CheckError(f"artifact file {ce.show(member.filename)} is not named <screen>_<data set>_<state>"
-                                    "_<language>_fs<font>_<W>x<H>_<theme>.png")
+                raise ce.CheckError(f"artifact file {ce.show(member.filename)} is not named {ce.IMAGE_GRAMMAR}")
             if (match["screen"], match["data_set"], match["state"]) != (
                     plan.settings["screen"], plan.settings["data_set"], plan.settings["state"]):
                 raise ce.CheckError(f"artifact file {ce.show(member.filename)} is not of the screen, data set and "
                                     "state of this run")
+            if match["scroll"] not in positions:
+                raise ce.CheckError(f"artifact file {ce.show(member.filename)} is not of a scroll position of this run")
             images[member.filename] = archive.read(member)
     if not images:
         raise ce.CheckError("the artifact holds no images")
