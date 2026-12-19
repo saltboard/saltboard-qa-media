@@ -193,14 +193,16 @@ class SettingsTest(unittest.TestCase):
         # A later item replaces an earlier one, as in the render.
         self.assertEqual(pe.image_count({**SETTINGS, "system": "theme=light,dark theme=dark"}), 4)
         self.assertEqual(pe.image_count({**SETTINGS, "system": ""}), 4)
-        # Each scroll position is one image more; top, 0 and a repeat are one position, as in the render.
-        self.assertEqual(pe.image_count({**SETTINGS, "scroll_to": "top, 0, weight, end, 1800, 1800dp, end"}), 4 * 4)
+        # Each scroll position multiplies the count; a repeat is one position, as in the render.
+        self.assertEqual(pe.image_count({**SETTINGS, "scroll_to": "top, weight, end, 1800, 01800dp, end"}), 4 * 4)
         self.assertEqual(pe.image_count({**SETTINGS, "scroll_to": ""}), 4)
 
     def test_scroll_positions(self):
         self.assertEqual(pe.scroll_positions(""), [None])
-        self.assertEqual(pe.scroll_positions("top, body-battery end,1800, 01800dp, 0"),
+        self.assertEqual(pe.scroll_positions("top, body-battery end,1800, 01800dp"),
                          [None, "body-battery", "end", "1800dp"])
+        # Digits are always an offset, as in the render (which refuses 0).
+        self.assertEqual(pe.scroll_positions("0"), ["0dp"])
 
     def test_default_description(self):
         self.assertEqual(pe.default_description(SETTINGS), "activities-de-pl-fr-en")

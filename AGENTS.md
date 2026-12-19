@@ -71,7 +71,8 @@ The inputs:
 
 Each run opens one evidence pull request; its description states what was rendered and why. A failed run is not
 re-run: its run id names the subfolder, so a new run is started instead. A run renders at most 50 images: more are
-refused before rendering when the inputs give the count (each `scroll_to` position is one image more), and with
+refused before rendering when the inputs give the count (each `scroll_to` position multiplies it: every language,
+font scale, window and theme is rendered once per position), and with
 `languages=all`, whose count only the render knows, by the validator before anything is pushed.
 
 **Fork pull requests.** Rendering a pull request runs its code. Before starting a run for a pull request from a

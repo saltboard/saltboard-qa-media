@@ -160,11 +160,12 @@ def validate_settings(raw: dict[str, str]) -> tuple[dict[str, str], list[str]]:
 
 def scroll_positions(scroll_to: str) -> list[str | None]:
     """The distinct positions of `scroll_to` as the render names its images: None for the top (no `_at-` part), `end`,
-    `<n>dp` for an offset, or the card key; an empty setting is the top only."""
+    `<n>dp` for an offset (digits are always an offset; the render refuses 0 and more than 20000), or the card key;
+    an empty setting is the top only."""
     positions = []
     for item in _items(scroll_to, ", "):
-        offset = re.fullmatch(r"([0-9]{1,5})(?:dp)?", item)
-        if item == "top" or (offset and int(offset[1]) == 0):
+        offset = re.fullmatch(r"([0-9]+)(?:dp)?", item)
+        if item == "top":
             position = None
         elif offset:
             position = f"{int(offset[1])}dp"
