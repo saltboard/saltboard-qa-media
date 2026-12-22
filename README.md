@@ -149,6 +149,7 @@ fails with "expired".
 | Limit | Value |
 |---|---|
 | Images per run (subfolder) | 50 |
+| Length of an image name | 200 characters |
 | Size of one file | 2 MiB (2,097,152 bytes) |
 | Size of one pull request's evidence | 20 MiB (20,971,520 bytes) |
 | Size of a subfolder `README.md` | 64 KiB |

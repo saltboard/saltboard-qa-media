@@ -506,6 +506,9 @@ class ArtifactTest(unittest.TestCase):
         self.assertEqual(self.read(files, p), files)
         with self.assertRaisesRegex(ce.CheckError, "share choice"):
             self.read({f"{base}-sunset-story-map.png": png()}, p)
+        # Over-long names are refused before the share choices are matched.
+        with self.assertRaisesRegex(ce.CheckError, "is not named"):
+            self.read({f"{base}{'-a' * 200}-night-story-map.png": png()}, p)
 
     def test_scroll_positions(self):
         base = "activities_typical-day_loaded_en_fs100_411x914_light"
