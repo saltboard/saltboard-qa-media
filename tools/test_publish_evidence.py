@@ -197,6 +197,17 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual(pe.image_count({**SETTINGS, "scroll_to": "top, weight, end, 1800, 01800dp, end"}), 4 * 4)
         self.assertEqual(pe.image_count({**SETTINGS, "scroll_to": ""}), 4)
 
+    def test_share_image_count(self):
+        share = {**SETTINGS, "screen": "share-image", "languages": "en"}
+        self.assertEqual(pe.image_count(share), 1)
+        listed = "share_style=sunset.night.lagoon, share_format=story.post share_scene=default.winter, surf_mode=on"
+        self.assertEqual(pe.validate_settings({**share, "app_settings": listed})[1], [])
+        self.assertEqual(pe.image_count({**share, "app_settings": listed}), 3 * 2 * 2)
+        # Only the render knows how many values `all` stands for.
+        self.assertIsNone(pe.image_count({**share, "app_settings": "share_sport=all"}))
+        # The choices belong to the share screens only (the render refuses them elsewhere).
+        self.assertEqual(pe.image_count({**SETTINGS, "app_settings": "share_style=all"}), 4)
+
     def test_scroll_positions(self):
         self.assertEqual(pe.scroll_positions(""), [None])
         self.assertEqual(pe.scroll_positions("top, body-battery end,1800, 01800dp"),
@@ -462,6 +473,42 @@ class ArtifactTest(unittest.TestCase):
         for files, message in cases:
             with self.subTest(message=message), self.assertRaisesRegex(ce.CheckError, message):
                 self.read(files)
+
+    def test_share_choices(self):
+        def matches(screen, app_settings, name, scroll_to=""):
+            settings = {**SETTINGS, "screen": screen, "app_settings": app_settings, "scroll_to": scroll_to}
+            return bool(pe.at_pattern(settings).fullmatch(name))
+
+        six = "share_sport=run, share_style=sunset.match-theme, share_format=all"
+        self.assertTrue(matches("share-image", "", "run-sunset-story-map"))
+        self.assertTrue(matches("share-image", six, "run-match-theme-post-map"))
+        self.assertTrue(matches("share-image", "share_sport=open_water", "open-water-sunset-story-map"))
+        self.assertTrue(matches("share-image", "share_background=route-only", "run-sunset-story-route-only"))
+        for name in ("", "run", "run-night-story-map", "bike-sunset-story-map", "end"):
+            with self.subTest(name=name):
+                self.assertFalse(matches("share-image", six, name))
+        winter = "share_background=map, share_scene=winter"
+        self.assertTrue(matches("share-image", winter, "run-sunset-story-map-winter"))
+        self.assertFalse(matches("share-image", winter, "run-sunset-story-map"))
+        self.assertFalse(matches("share-image", winter, "run-sunset-story-map-desert"))
+        self.assertTrue(matches("share-image", winter + ".default", "run-sunset-story-map"))
+        self.assertFalse(matches("share-image", "share_background=map, share_scene=default",
+                                 "run-sunset-story-map-winter"))
+        self.assertTrue(matches("share-screen", "", ""))
+        self.assertTrue(matches("share-screen", "share_style=night", "night-story-map-end", "top, end"))
+        self.assertTrue(matches("share-screen", "share_style=night", "night-story-map", "top, end"))
+        self.assertFalse(matches("share-screen", "share_style=night, share_background=map", "night-story-map-end"))
+        self.assertFalse(matches("today", "share_style=night", "night-story-map"))
+
+        base = "share-image_typical-day_loaded_en_fs100_1080x1920_light_at-run"
+        p = plan(settings={**SETTINGS, "screen": "share-image", "app_settings": "share_style=night.lagoon"})
+        files = {f"{base}-{style}-story-map.png": png(seed=i) for i, style in enumerate(("night", "lagoon"))}
+        self.assertEqual(self.read(files, p), files)
+        with self.assertRaisesRegex(ce.CheckError, "share choice"):
+            self.read({f"{base}-sunset-story-map.png": png()}, p)
+        # Over-long names are refused before the share choices are matched.
+        with self.assertRaisesRegex(ce.CheckError, "is not named"):
+            self.read({f"{base}{'-a' * 200}-night-story-map.png": png()}, p)
 
     def test_scroll_positions(self):
         base = "activities_typical-day_loaded_en_fs100_411x914_light"

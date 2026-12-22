@@ -91,14 +91,19 @@ SUBFOLDER = re.compile(
     r"(?P<date>[0-9]{4}-[0-9]{2}-[0-9]{2})_(?P<run_id>[1-9][0-9]{0,19})_(?P<sha7>[0-9a-f]{7})"
     rf"_(?P<description>{_WORD})"
 )
+# The longest image name: longer than any the render makes. It bounds what the patterns run on, because the names come
+# from an artifact that untrusted code may have written.
+MAX_IMAGE_NAME_LENGTH = 200
 IMAGE = re.compile(
-    rf"(?P<screen>{_WORD})_(?P<data_set>{_WORD})_(?P<state>{_WORD})"
+    rf"(?=.{{1,{MAX_IMAGE_NAME_LENGTH}}}\Z)(?P<screen>{_WORD})_(?P<data_set>{_WORD})_(?P<state>{_WORD})"
     r"_(?P<language>[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})*)_fs(?P<font>[0-9]{2,3})"
     r"_(?P<width>[0-9]{3,4})x(?P<height>[0-9]{3,4})_(?P<theme>light|dark)"
     rf"(?:_at-(?P<scroll>{_WORD}))?\.png"
 )
-# The image name grammar in words, for messages; `_at-<position>` names a scroll position other than the top.
-IMAGE_GRAMMAR = "<screen>_<data set>_<state>_<language>_fs<font>_<W>x<H>_<theme>[_at-<position>].png"
+# The image name grammar in words, for messages; `_at-<position>` names a scroll position other than the top,
+# or the share choices of a share image.
+IMAGE_GRAMMAR = ("<screen>_<data set>_<state>_<language>_fs<font>_<W>x<H>_<theme>[_at-<position>].png "
+                 f"(at most {MAX_IMAGE_NAME_LENGTH} characters)")
 PULL_NUMBER = re.compile(r"[1-9][0-9]{0,5}")
 FULL_SHA = re.compile(r"[0-9a-f]{40}")
 # One row of the file table in a subfolder README.md: | `<file name>` | `<SHA-256>` |

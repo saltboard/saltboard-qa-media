@@ -48,6 +48,9 @@ evidence/
   hyphens.
 - **Images** named by the render job: `<screen>_<data set>_<state>_<language>_fs<font>_<W>x<H>_<theme>.png`, and
   `…_<theme>_at-<position>.png` for a scroll position other than the top (`_at-weight`, `_at-end`, `_at-1800dp`).
+  The share choices of `share-image` and `share-screen` stand there too, before a scroll position, and a
+  `share-image` has the image's own size in px as `<W>x<H>`
+  (`share-image_typical-day_loaded_en_fs100_1080x1920_light_at-run-night-story-map.png`).
   One run renders one screen, data set and state; the other parts vary.
 - **`README.md`** in every subfolder, written by the publish workflow. It records what the file names do not, with
   full URLs (GitHub does not link `owner/repo#n` references in files): the pull request or issue, the rendered
@@ -146,6 +149,7 @@ fails with "expired".
 | Limit | Value |
 |---|---|
 | Images per run (subfolder) | 50 |
+| Length of an image name | 200 characters |
 | Size of one file | 2 MiB (2,097,152 bytes) |
 | Size of one pull request's evidence | 20 MiB (20,971,520 bytes) |
 | Size of a subfolder `README.md` | 64 KiB |

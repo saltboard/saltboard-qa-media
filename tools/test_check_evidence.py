@@ -272,6 +272,10 @@ class NameTest(unittest.TestCase):
             "week_typical-day_loaded_en_fs100_411x914_light_at-body_battery.png",
         ):
             self.assertFalse(ce.IMAGE.fullmatch(name), name)
+        base = "today_typical-day_loaded_en_fs100_411x914_light_at-"
+        longest = base + "a" * (ce.MAX_IMAGE_NAME_LENGTH - len(base) - len(".png")) + ".png"
+        self.assertTrue(ce.IMAGE.fullmatch(longest))
+        self.assertFalse(ce.IMAGE.fullmatch(longest.replace(".png", "a.png")))
 
     def test_folder_names(self):
         for name in ("000182-pr", "000183-issue", "999999-pr"):

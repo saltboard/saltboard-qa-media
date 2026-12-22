@@ -71,9 +71,10 @@ The inputs:
 
 Each run opens one evidence pull request; its description states what was rendered and why. A failed run is not
 re-run: its run id names the subfolder, so a new run is started instead. A run renders at most 50 images: more are
-refused before rendering when the inputs give the count (each `scroll_to` position multiplies it: every language,
-font scale, window and theme is rendered once per position), and with
-`languages=all`, whose count only the render knows, by the validator before anything is pushed.
+refused before rendering when the inputs give the count (each `scroll_to` position and each combination of share
+choices multiplies it: every language, font scale, window and theme is rendered once per position and choice), and
+with `languages=all` or a share choice `all`, whose count only the render knows, by the validator before anything is
+pushed.
 
 **Fork pull requests.** Rendering a pull request runs its code. Before starting a run for a pull request from a
 fork, read its diff, as with "Approve and run".
@@ -110,6 +111,18 @@ Arabic at 200 % font, light and dark, on a small window:
 gh api -X POST repos/saltboard/saltboard-qa-media/actions/workflows/publish-evidence.yml/dispatches \
   -f ref=main -f 'inputs[number]=182' -f 'inputs[screen]=today' -f 'inputs[languages]=ar' \
   -f 'inputs[system]=font_scale=2.0 screen=360x800 theme=light,dark' -f 'inputs[description]=today-ar-200'
+```
+
+A share image: a run in three styles, as Story and Post (six images). The share choices go into `app_settings`; the
+values are in the main repository's
+[`android/docs/qa-screenshots.md`](https://github.com/saltboard/saltboard/blob/main/android/docs/qa-screenshots.md)
+("Share image"). The map in these images is a stand-in: the real basemap is checked on a phone.
+
+```sh
+gh api -X POST repos/saltboard/saltboard-qa-media/actions/workflows/publish-evidence.yml/dispatches \
+  -f ref=main -f 'inputs[number]=<pull request>' -f 'inputs[screen]=share-image' -f 'inputs[languages]=en' \
+  -f 'inputs[app_settings]=share_sport=run, share_style=sunset.night.lagoon, share_format=all' \
+  -f 'inputs[description]=share-run-styles'
 ```
 
 Images for the website, for its issue in the main repository (an issue renders `main`). After the merge, the
