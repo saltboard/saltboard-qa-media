@@ -30,6 +30,7 @@ import dataclasses
 import datetime
 import hashlib
 import json
+import math
 import os
 import pathlib
 import re
@@ -83,6 +84,12 @@ VALUE = re.compile(r"[a-z][a-z0-9_]{0,31}=[0-9]{1,6}(?:\.[0-9]{1,3})?")
 SCROLL_POSITION = re.compile(ce._WORD)
 MAX_SCROLL_POSITION_LENGTH = 32
 MAX_SCROLL_POSITIONS = 10
+# The share choices of `app_settings`, by screen, in the order the render names them in an image's `_at-` part; several
+# values are joined with dots, `all` is every value, and a scene that is `default` or not given is not named.
+SHARE_CHOICES = {
+    "share-image": ("share_sport", "share_style", "share_format", "share_background", "share_scene"),
+    "share-screen": ("share_style", "share_format", "share_background"),
+}
 # Why a commit was rendered: the `ref` input, or the default for the number's type and state.
 REASONS = ("ref", "head", "merge", "main")
 
@@ -176,16 +183,49 @@ def scroll_positions(scroll_to: str) -> list[str | None]:
     return positions or [None]
 
 
+def share_choices(settings: dict[str, str]) -> dict[str, list[str]]:
+    """The values each share choice of the screen lists, for the choices given in `app_settings`; the render refuses
+    a repeated key and unknown values. Empty on other screens."""
+    keys = SHARE_CHOICES.get(settings["screen"], ())
+    choices = {}
+    for item in _items(settings["app_settings"], ", "):
+        key, _, value = item.partition("=")
+        if key in keys:
+            choices[key] = list(dict.fromkeys(value.replace("_", "-").split(".")))
+    return choices
+
+
+def at_pattern(settings: dict[str, str]) -> re.Pattern[str]:
+    """What the `_at-` part of the run's images may be, "" for none: the share choices of the run, if its screen has
+    any, followed by the scroll position. A choice left to the render's default or to `all` may be any word."""
+    positions = scroll_positions(settings["scroll_to"])
+    choices = share_choices(settings)
+    if settings["screen"] != "share-image" and not choices:
+        return re.compile("|".join(re.escape(position or "") for position in positions))
+    words = []
+    scene = "(?:)"
+    for key in SHARE_CHOICES[settings["screen"]]:
+        values = choices.get(key, ["all"])
+        word = ce._WORD if "all" in values else "|".join(re.escape(value) for value in values if value != "default")
+        if key != "share_scene":
+            words.append(f"(?:{word})")
+        elif key in choices:
+            scene = f"(?:-(?:{word})){'?' if 'default' in values else ''}" if word else "(?:)"
+    scroll = "|".join(f"-{re.escape(position)}" if position else "" for position in positions)
+    return re.compile(f"{'-'.join(words)}{scene}(?:{scroll})")
+
+
 def language_tags(languages: str) -> list[str]:
     """The distinct language tags of the `languages` setting, in input order (the render ignores case)."""
     return list(dict.fromkeys(tag.lower() for tag in _items(languages, ", ")))
 
 
 def image_count(settings: dict[str, str]) -> int | None:
-    """How many images the settings ask for (language x font scale x window x theme x scroll position), or None for
-    `all` languages, whose number only the render knows. A key not given renders one value; a later item replaces an
-    earlier one."""
-    if settings["languages"] == "all":
+    """How many images the settings ask for (language x font scale x window x theme x scroll position x share
+    choices), or None for `all` languages or an `all` share choice, whose number only the render knows. A key not
+    given renders one value; a later item replaces an earlier one."""
+    choices = share_choices(settings).values()
+    if settings["languages"] == "all" or any("all" in values for values in choices):
         return None
     lists = {"font_scale": 1, "screen": 1, "theme": 1}
     for item in _items(settings["system"], "; "):
@@ -203,7 +243,7 @@ def image_count(settings: dict[str, str]) -> int | None:
                 distinct.add(value.lower().removesuffix("dp"))
         lists[key] = len(distinct)
     return (len(language_tags(settings["languages"])) * lists["font_scale"] * lists["screen"] * lists["theme"]
-            * len(scroll_positions(settings["scroll_to"])))
+            * len(scroll_positions(settings["scroll_to"])) * math.prod(len(values) for values in choices))
 
 
 def default_description(settings: dict[str, str]) -> str:
@@ -588,10 +628,11 @@ def create_commit(github: ce.GitHub, media: str, message: str, tree: str, parent
 
 def read_artifact(path: pathlib.Path, plan: Plan) -> dict[str, bytes]:
     """The PNGs of the run's artifact, which is untrusted: flat regular files within the size limits
-    (check_evidence.artifact_hashes), named by the file-name grammar with the plan's screen, data set, state and
-    scroll positions, at most MAX_IMAGES_PER_SUBFOLDER. The validator checks every image afterwards."""
+    (check_evidence.artifact_hashes), named by the file-name grammar with the plan's screen, data set, state,
+    scroll positions and share choices, at most MAX_IMAGES_PER_SUBFOLDER. The validator checks every image
+    afterwards."""
     ce.artifact_hashes(path)
-    positions = scroll_positions(plan.settings["scroll_to"])
+    at = at_pattern(plan.settings)
     images = {}
     with zipfile.ZipFile(path) as archive:
         for member in archive.infolist():
@@ -602,8 +643,9 @@ def read_artifact(path: pathlib.Path, plan: Plan) -> dict[str, bytes]:
                     plan.settings["screen"], plan.settings["data_set"], plan.settings["state"]):
                 raise ce.CheckError(f"artifact file {ce.show(member.filename)} is not of the screen, data set and "
                                     "state of this run")
-            if match["scroll"] not in positions:
-                raise ce.CheckError(f"artifact file {ce.show(member.filename)} is not of a scroll position of this run")
+            if not at.fullmatch(match["scroll"] or ""):
+                raise ce.CheckError(f"artifact file {ce.show(member.filename)} is not of a scroll position or share "
+                                    "choice of this run")
             images[member.filename] = archive.read(member)
     if not images:
         raise ce.CheckError("the artifact holds no images")

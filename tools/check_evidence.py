@@ -97,7 +97,8 @@ IMAGE = re.compile(
     r"_(?P<width>[0-9]{3,4})x(?P<height>[0-9]{3,4})_(?P<theme>light|dark)"
     rf"(?:_at-(?P<scroll>{_WORD}))?\.png"
 )
-# The image name grammar in words, for messages; `_at-<position>` names a scroll position other than the top.
+# The image name grammar in words, for messages; `_at-<position>` names a scroll position other than the top,
+# or the share choices of a share image.
 IMAGE_GRAMMAR = "<screen>_<data set>_<state>_<language>_fs<font>_<W>x<H>_<theme>[_at-<position>].png"
 PULL_NUMBER = re.compile(r"[1-9][0-9]{0,5}")
 FULL_SHA = re.compile(r"[0-9a-f]{40}")
