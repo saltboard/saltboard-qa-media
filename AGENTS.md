@@ -184,7 +184,11 @@ and the tracking issue never quotes the data.
   Pushing is publishing: a closed pull request keeps its images reachable, so every check comes first.
 - **No Actions cache in any workflow** (no `actions/cache`, no `cache` on a setup action, `setup-gradle` only
   with `cache-disabled: true`): rendered code from a fork could poison it. The "No Actions cache" check enforces
-  this.
+  this. Downloads are kept between runs only in the dependency store, an artifact.
+- **The dependency store** ([README.md](README.md#dependency-store)) is trusted because of the run that made it, so
+  `.github/workflows/dependency-store.yml` renders only a commit on `main` of `saltboard/saltboard`, never a pull
+  request, and never starts from an earlier store. Renders take it only by the artifact id and digest that
+  `tools/dependency_store.py` found; its provenance checks are never loosened to make a render faster.
 - **Actions** are pinned to full commit SHAs, with `persist-credentials: false` on every checkout. The render
   workflow of `saltboard/saltboard` is called at `@main`, because its contract only grows. The actions it uses that
   GitHub does not make (`gradle/actions/setup-gradle`) are allowed by full SHA in this repository's Actions

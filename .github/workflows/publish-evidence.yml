@@ -11,11 +11,13 @@ name: Publish evidence
 # - `resolve` (read-only) validates every input against its allowlist, asks the REST API what `number` is, resolves the
 #   commit to render to a full SHA of the source repository (a branch or tag, a commit reachable from one, or the
 #   current head of an open pull request) and plans the folder, branch and title. It runs only this repository's own
-#   tools; the source repository's branches and tags are read from a clone that holds commits only.
+#   tools; the source repository's branches and tags are read from a clone that holds commits only. It also finds the
+#   dependency store for the render (README.md, "Dependency store") and checks which run it comes from.
 # - `render` (read-only, no secrets) calls the source repository's render workflow, which checks the commit again,
-#   runs its code (fork pull requests included) and uploads the PNGs as an artifact of this run. It uses no Actions
-#   cache (`setup-gradle` with `cache-disabled: true`); the "No Actions cache" check cannot see into the called
-#   workflow, which is reviewed in the source repository.
+#   runs its code (fork pull requests included) and uploads the PNGs as an artifact of this run. Before any of that
+#   code runs, it takes the dependency store by its artifact id and digest; the rendered code cannot change it. It uses
+#   no Actions cache (`setup-gradle` with `cache-disabled: true`); the "No Actions cache" check cannot see into the
+#   called workflow, which is reviewed in the source repository.
 # - `publish` (write) never checks out or runs code of the source repository and uses only the outputs of `resolve`:
 #   it downloads exactly this run's artifact through the REST API, checks it, writes the subfolder with its README.md,
 #   validates everything with tools/check_evidence.py and only then pushes: a new branch through the Git Data API (no
@@ -97,11 +99,13 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+      actions: read # the runs and artifacts of the dependency store
     outputs:
       plan: ${{ steps.resolve.outputs.plan }}
       sha: ${{ steps.resolve.outputs.sha }}
       settings: ${{ steps.resolve.outputs.settings }}
       artifact_name: ${{ steps.resolve.outputs.artifact_name }}
+      dependency_store: ${{ steps.store.outputs.dependency_store }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -125,6 +129,14 @@ jobs:
           INPUT_SCROLL_TO: ${{ inputs.scroll_to }}
         run: python3 -I tools/publish_evidence.py resolve
 
+      - name: Find the dependency store
+        # Without one the render downloads everything itself, so this step warns and does not fail.
+        id: store
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          SHA: ${{ steps.resolve.outputs.sha }}
+        run: python3 -I tools/dependency_store.py find
+
   render:
     name: Render
     needs: resolve
@@ -137,6 +149,7 @@ jobs:
       sha: ${{ needs.resolve.outputs.sha }}
       settings: ${{ needs.resolve.outputs.settings }}
       artifact_name: ${{ needs.resolve.outputs.artifact_name }}
+      dependency_store: ${{ needs.resolve.outputs.dependency_store }}
       # Longer than the stale pull request cleanup (14 days), so checks that run again still find the artifact.
       retention_days: 30
 

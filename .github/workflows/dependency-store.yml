@@ -1,0 +1,73 @@
+# SPDX-FileCopyrightText: 2026 Bartłomiej Krukowski and the Saltboard contributors
+# SPDX-License-Identifier: Apache-2.0
+
+name: Dependency store
+
+# Keeps the Gradle dependencies of the renders as an artifact, so that a render does not download them from Maven
+# Central, which refuses runners that ask too often (README.md, "Dependency store"). Every third day, and by hand after
+# a dependency change in the source repository; only on main.
+#
+# plan -> store:
+# - `plan` (read-only) runs only this repository's tools: it takes the head of the source repository's main and stops
+#   when a store for its dependency checksums exists and lasts another week.
+# - `store` (read-only, no secrets) renders one screen of that commit through the source repository's render workflow,
+#   which starts without a store, accepts for this only a commit on main, and uploads what Gradle downloaded, checked
+#   against the commit's checksums, as an artifact of this run.
+#
+# Security: renders trust an artifact because of the run that made it (tools/dependency_store.py, `stores`): a run of
+# this workflow, on main of this repository. So this workflow never renders a pull request. When it fails, for example
+# because Maven Central refuses it, the previous store stays in use until it expires.
+
+on:
+  schedule:
+    - cron: "17 2 */3 * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: dependency-store
+  cancel-in-progress: false
+
+env:
+  # The two repositories, named once.
+  SOURCE_REPOSITORY: saltboard/saltboard
+  MEDIA_REPOSITORY: saltboard/saltboard-qa-media
+
+jobs:
+  plan:
+    name: Plan
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read # the store runs and their artifacts
+    outputs:
+      sha: ${{ steps.plan.outputs.sha }}
+      needed: ${{ steps.plan.outputs.needed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Plan
+        id: plan
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -I tools/dependency_store.py plan
+
+  store:
+    name: Store
+    needs: plan
+    if: needs.plan.outputs.needed == 'true'
+    permissions:
+      contents: read
+    # `main`, as in publish-evidence.yml: the render and the store follow the same workflow.
+    uses: saltboard/saltboard/.github/workflows/qa-render.yml@main # zizmor: ignore[unpinned-uses]
+    with:
+      sha: ${{ needs.plan.outputs.sha }}
+      settings: '{"screen":"today","languages":"en"}'
+      artifact_name: dependency-store-render-${{ github.run_id }}
+      dependency_store: write
+      retention_days: 30
