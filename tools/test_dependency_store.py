@@ -9,6 +9,7 @@ import base64
 import contextlib
 import datetime
 import hashlib
+import http.client
 import io
 import os
 import pathlib
@@ -186,7 +187,10 @@ class MainTest(unittest.TestCase):
     def test_find_never_fails_the_render(self):
         broken = FakeGitHub()
         broken.answers.clear()
-        for github in (FakeGitHub(), broken):
+        cut = mock.Mock(spec=ce.GitHub)
+        cut.get.side_effect = http.client.IncompleteRead(b"{", 999)
+        odd = FakeGitHub(answers={FakeGitHub.content(ds.CHECKSUMS): ["not an object"]})
+        for github in (FakeGitHub(), broken, cut, odd):
             code, output, warnings = self.run_main("find", github)
             self.assertEqual((code, output), (0, "dependency_store=none\n"))
             self.assertRegex("".join(warnings), "without a dependency store")

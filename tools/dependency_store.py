@@ -177,8 +177,8 @@ def main(argv: list[str] | None = None) -> int:
             store, problem = None, "there is none"
             try:
                 store = find(github, source, media, os.environ.get("SHA", ""))
-            except ce.CheckError as error:
-                problem = str(error)
+            except Exception as error:  # also a connection cut in the middle of an answer
+                problem = str(error) or type(error).__name__
             if store:
                 print(f"Dependency store: {store.name}, artifact {store.artifact_id}.")
             else:
