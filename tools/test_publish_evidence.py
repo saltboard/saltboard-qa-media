@@ -33,12 +33,14 @@ TODAY = datetime.date(2026, 12, 20)
 SETTINGS = {"screen": "activities", "data_set": "typical-day", "state": "loaded", "app_settings": "",
             "languages": "de, pl, fr, en", "system": "font_scale=1.0 screen=411x914 density=xxhdpi theme=light",
             "seed": "", "values": "", "scroll_to": ""}
+# Three sets, two of them of one screen, so only the set tells their images apart.
+SETS = [dict(SETTINGS), {**SETTINGS, "app_settings": "units=imperial"}, {**SETTINGS, "screen": "week"}]
 CONTEXT = {"GITHUB_REF": "refs/heads/main", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_RUN_ID": RUN_ID}
 
 
 def plan(**changes) -> pe.Plan:
     values = {"number": 186, "kind": "pr", "sha": SHA, "reason": "merge", "ref": "", "description":
-              "activities-de-pl-fr-en", "date": "2026-12-20", "run_id": RUN_ID, "settings": dict(SETTINGS)}
+              "activities-de-pl-fr-en", "date": "2026-12-20", "run_id": RUN_ID, "sets": [dict(SETTINGS)]}
     values.update(changes)
     return pe.Plan(**values)
 
@@ -216,16 +218,42 @@ class SettingsTest(unittest.TestCase):
         # Digits are always an offset, as in the render (which refuses 0).
         self.assertEqual(pe.scroll_positions("0"), ["0dp"])
 
+    def test_sets(self):
+        shared = {**SETTINGS, "languages": "en, ar"}
+        for text in ("", " \n", "[{}]"):
+            with self.subTest(text=text):
+                self.assertEqual(pe.read_sets(text, shared), ([shared], []))
+        sets, problems = pe.read_sets('[{}, {"screen": "week", "system": ""}, {"languages": " pl "}]', shared)
+        self.assertEqual((sets, problems), ([shared, {**shared, "screen": "week", "system": ""},
+                                             {**shared, "languages": "pl"}], []))
+        # A set's problem names the set and the input, never its value.
+        _, problems = pe.read_sets('[{}, {"screen": "`week`", "seed": "abc"}]', shared)
+        self.assertEqual([problem.split(":")[:2] for problem in problems], [["set 2", " screen"], ["set 2", " seed"]])
+        self.assertNotIn("week`", "".join(problems))
+
+    def test_refused_sets(self):
+        nine = json.dumps([{}] * pe.MAX_SETS)
+        self.assertEqual(pe.read_sets(nine, SETTINGS)[1], [])
+        for text in ("week", "{}", "[]", "[[]]", "[1]", '["week"]', "null", "[{}", "[{}] [{}]", '[{"seed": 7}]',
+                     '[{"screen": null}]', '[{"zoom": "2"}]', '[{"sets": "[]"}]', '[{"screen": "a", "screen": "b"}]',
+                     json.dumps([{}] * (pe.MAX_SETS + 1)), "[{}" + " " * pe.MAX_SETS_LENGTH + "]", "[" * 4000):
+            with self.subTest(text=text[:40]):
+                sets, problems = pe.read_sets(text, SETTINGS)
+                self.assertEqual((sets, len(problems)), ([], 1))
+                self.assertTrue(problems[0].startswith("sets: "))
+
     def test_default_description(self):
-        self.assertEqual(pe.default_description(SETTINGS), "activities-de-pl-fr-en")
-        self.assertEqual(pe.default_description({**SETTINGS, "languages": "all"}), "activities-all")
-        self.assertEqual(pe.default_description({**SETTINGS, "languages": "zh-Hans, en, EN"}),
+        self.assertEqual(pe.default_description([SETTINGS]), "activities-de-pl-fr-en")
+        self.assertEqual(pe.default_description([{**SETTINGS, "languages": "all"}]), "activities-all")
+        self.assertEqual(pe.default_description([{**SETTINGS, "languages": "zh-Hans, en, EN"}]),
                          "activities-zh-hans-en")
+        self.assertEqual(pe.default_description([SETTINGS, {**SETTINGS, "screen": "week"}, SETTINGS]),
+                         "activities-week-3-sets")
 
 
 class InputTest(unittest.TestCase):
     def test_valid(self):
-        values, problems = pe.read_inputs(inputs(ref="feature/x-1.2", description="week-sleep-card"))
+        values, _, problems = pe.read_inputs(inputs(ref="feature/x-1.2", description="week-sleep-card"))
         self.assertEqual(problems, [])
         self.assertEqual((values["number"], values["ref"], values["description"]),
                          ("186", "feature/x-1.2", "week-sleep-card"))
@@ -238,7 +266,7 @@ class InputTest(unittest.TestCase):
                {"description": "week_sleep"}, {"description": "-week"}, {"screen": "x`y"}]
         for changes in bad:
             with self.subTest(changes=changes):
-                _, problems = pe.read_inputs(inputs(**changes))
+                *_, problems = pe.read_inputs(inputs(**changes))
                 self.assertTrue(problems)
 
 
@@ -260,14 +288,23 @@ class PlanTest(unittest.TestCase):
         self.assertTrue(title_check.match(longest.title("saltboard/saltboard")))
 
     def test_json_round_trip(self):
-        p = plan(reason="ref", ref="main")
-        self.assertEqual(pe.Plan.from_json(p.to_json()), p)
+        for p in (plan(reason="ref", ref="main"), plan(sets=SETS)):
+            self.assertEqual(pe.Plan.from_json(p.to_json()), p)
+
+    def test_render_settings(self):
+        # One set: the settings alone, which a commit without `sets` renders too.
+        self.assertEqual(json.loads(plan().render_settings), SETTINGS)
+        settings = json.loads(plan(sets=SETS).render_settings)
+        self.assertEqual(list(settings), ["sets"])
+        self.assertEqual(json.loads(settings["sets"]),
+                         [{key: value for key, value in item.items() if value} for item in SETS])
 
     def test_tampered(self):
         cases = [{"number": "186"}, {"number": 0}, {"kind": "issues"}, {"sha": "E" * 40}, {"reason": "ref"},
                  {"reason": "merge", "ref": "main"}, {"ref": "-x", "reason": "ref"}, {"description": "a_b"},
-                 {"date": "2026-13-01"}, {"run_id": "0"}, {"settings": {**SETTINGS, "extra": ""}},
-                 {"settings": {**SETTINGS, "app_settings": "a=`b`"}}, {"settings": {**SETTINGS, "languages": " en"}}]
+                 {"date": "2026-13-01"}, {"run_id": "0"}, {"sets": [{**SETTINGS, "extra": ""}]},
+                 {"sets": [{**SETTINGS, "app_settings": "a=`b`"}]}, {"sets": [{**SETTINGS, "languages": " en"}]},
+                 {"sets": []}, {"sets": dict(SETTINGS)}, {"sets": [dict(SETTINGS)] * 10}]
         for changes in cases:
             with self.subTest(changes=changes), self.assertRaises(ce.CheckError):
                 pe.Plan.from_json(json.dumps({**json.loads(plan().to_json()), **changes}))
@@ -386,21 +423,44 @@ class ResolveTest(unittest.TestCase):
         self.assertEqual(self.resolve(inputs(languages=long_languages, description="all-languages")).description,
                          "all-languages")
 
+    def test_sets(self):
+        p = self.resolve(inputs(sets='[{}, {"screen": "week", "languages": "en"}]'))
+        self.assertEqual(p.sets, [SETTINGS, {**SETTINGS, "screen": "week", "languages": "en"}])
+        self.assertEqual(p.description, "activities-week-2-sets")
+        with self.assertRaisesRegex(pe.InputError, "set 2: screen"):
+            self.resolve(inputs(sets='[{}, {"screen": "Week"}]'))
+        # The images of all sets count together; those of `all` languages only the validator can count.
+        windows = '{"system": "screen=360x800,411x914,600x960 theme=light,dark font_scale=1.0,2.0"}'
+        with self.assertRaisesRegex(pe.InputError, "96 images"):
+            self.resolve(inputs(sets=f'[{windows}, {{"languages": "all"}}, {windows}]'))
+        self.assertEqual(len(self.resolve(inputs(sets=f'[{windows}, {{"languages": "all"}}]')).sets), 2)
+        # The render workflow takes at most 8192 characters.
+        long = ", ".join(f"use_setting_{i}=on" for i in range(12))
+        self.assertLess(len(long), pe.MAX_INPUT_LENGTH)
+        nine = json.dumps([{"languages": "en"}] * 9)
+        self.assertEqual(len(self.resolve(inputs(app_settings=long, sets=nine)).sets), 9)
+        with self.assertRaisesRegex(pe.InputError, "longer than 8192"):
+            self.resolve(inputs(app_settings=long, languages=", ".join(["en"] * 60), values=", ".join(["steps=1"] * 28),
+                                scroll_to=", ".join(["top"] * 50), system=" ".join(["theme=light"] * 21), sets=nine))
+
     def test_random_seed_is_picked_once(self):
         p = pe.resolve(inputs(seed="random"), FakeGitHub(pulls={186: pull_request(
             "closed", merged_at="2026-12-14T10:00:00Z", merge_commit_sha=self.MERGE)}),
             lambda: FakeCommits({"main": self.MAIN}, {self.MAIN, self.MERGE}), SOURCE, MEDIA, TODAY,
             pick_seed=lambda: "4242")
-        self.assertEqual(p.settings["seed"], "4242")
-        self.assertEqual(self.resolve(inputs(seed="17")).settings["seed"], "17")
-        self.assertEqual(self.resolve(inputs()).settings["seed"], "")
+        self.assertEqual(p.sets[0]["seed"], "4242")
+        self.assertEqual(self.resolve(inputs(seed="17")).sets[0]["seed"], "17")
+        self.assertEqual(self.resolve(inputs()).sets[0]["seed"], "")
+        sets = self.resolve(inputs(seed="random", sets='[{}, {"seed": "17"}, {"screen": "week"}]')).sets
+        self.assertEqual((sets[0]["seed"], sets[1]["seed"]), (sets[2]["seed"], "17"))
+        self.assertTrue(sets[0]["seed"].isdigit())
         for _ in range(20):
             self.assertTrue(1 <= int(pe.random_seed()) <= pe.MAX_SEED)
 
     def test_scroll_positions_count_against_the_limit(self):
-        with self.assertRaisesRegex(pe.InputError, "64 images"):
+        with self.assertRaisesRegex(pe.InputError, "80 images"):
             self.resolve(inputs(languages="en ar de pl", system="theme=light,dark",
-                                scroll_to="top, 1000, 2000, 3000, 4000, 5000, 6000, end"))
+                                scroll_to="top, 1000, 2000, 3000, 4000, 5000, 6000, 7000, 8000, end"))
 
     def test_existing_subfolder_or_branch(self):
         for pattern in (r".*/contents/.*", r".*/git/ref/heads/.*"):
@@ -415,7 +475,7 @@ class TextTest(unittest.TestCase):
 
     def test_readme_passes_the_validator(self):
         for p in (plan(), plan(kind="issue", number=185, reason="main"), plan(reason="ref", ref="v1.2"),
-                  plan(reason="head", settings={**SETTINGS, "system": "", "app_settings": "units=imperial"})):
+                  plan(reason="head", sets=[{**SETTINGS, "system": "", "app_settings": "units=imperial"}])):
             for pull_number in (None, 12):
                 with self.subTest(plan=p, pull_number=pull_number):
                     text = pe.subfolder_readme(p, self.HASHES, SOURCE, MEDIA, pull_number)
@@ -435,6 +495,18 @@ class TextTest(unittest.TestCase):
         self.assertIn(pe.RENDER_WORKFLOW, text)
         self.assertIn("| `system` | `font_scale=1.0 screen=411x914 density=xxhdpi theme=light` |", text)
         self.assertIn("| `app_settings` | empty: the render default |", text)
+
+    def test_sets(self):
+        p = plan(sets=SETS)
+        hashes = {f"set{n}_{name}": digest for n in (1, 2) for name, digest in self.HASHES.items()}
+        text = pe.subfolder_readme(p, hashes, SOURCE, MEDIA, 12)
+        sub = ce.Subfolder(p.top, p.subfolder, p.number, p.kind, p.run_id, p.sha[:7])
+        self.assertEqual(ce.check_readme(text.encode(), sub, SOURCE, MEDIA), (hashes, []))
+        for part in (text, pe.pull_body(p, 6, SOURCE, MEDIA)):
+            first, second = part.split("### Set 1\n")[1].split("### Set 2\n")
+            self.assertIn("| `screen` | `activities` |", first)
+            self.assertIn("| `app_settings` | `units=imperial` |", second)
+            self.assertNotIn("empty: the render default", part)
 
     def test_pull_body(self):
         body = pe.pull_body(plan(), 3, SOURCE, MEDIA)
@@ -467,13 +539,30 @@ class ArtifactTest(unittest.TestCase):
             ({image_names(1, "today")[0]: png()}, "screen, data set and state"),
             ({}, "no images"),
             ({name: png(seed=i) for i, name in enumerate(
-                f"activities_typical-day_loaded_en_fs{85 + i}_411x914_light.png" for i in range(51))}, "51 images"),
+                f"activities_typical-day_loaded_en_fs{85 + i}_411x914_light.png" for i in range(71))}, "71 images"),
             ({"sub/" + image_names(1)[0]: png()}, "flat regular file"),
             ({image_names(1)[0].replace(".png", "_at-weight.png"): png()}, "scroll position"),
         ]
         for files, message in cases:
             with self.subTest(message=message), self.assertRaisesRegex(ce.CheckError, message):
                 self.read(files)
+
+    def test_sets(self):
+        p = plan(sets=SETS)
+        name, week = image_names(1)[0], image_names(1, "week")[0]
+        files = {f"set1_{name}": png(seed=1), f"set2_{name}": png(seed=2), f"set3_{week}": png(seed=3)}
+        self.assertEqual(self.read(files, p), files)
+        for extra, message in ((f"set2_{week}", "screen, data set and state"), (f"set4_{name}", "of a set of this run"),
+                               (name, "of a set of this run"), (f"set0_{name}", "is not named"),
+                               (f"set1_{name}".replace(".png", "_at-end.png"), "scroll position")):
+            with self.subTest(extra=extra), self.assertRaisesRegex(ce.CheckError, message):
+                self.read({**files, extra: png()}, p)
+        del files[f"set2_{name}"]
+        with self.assertRaisesRegex(ce.CheckError, "no images of set 2"):
+            self.read(files, p)
+        # A run of one set names none.
+        with self.assertRaisesRegex(ce.CheckError, "of a set of this run"):
+            self.read({f"set1_{name}": png()})
 
     def test_share_choices(self):
         def matches(screen, app_settings, name, scroll_to=""):
@@ -515,7 +604,7 @@ class ArtifactTest(unittest.TestCase):
         self.assertFalse(matches("today", "share_style=night", "night-story-map"))
 
         base = "share-image_typical-day_loaded_en_fs100_1080x1920_light_at-run"
-        p = plan(settings={**SETTINGS, "screen": "share-image", "app_settings": "share_style=night.lagoon"})
+        p = plan(sets=[{**SETTINGS, "screen": "share-image", "app_settings": "share_style=night.lagoon"}])
         files = {f"{base}-{style}-story-map.png": png(seed=i) for i, style in enumerate(("night", "lagoon"))}
         self.assertEqual(self.read(files, p), files)
         with self.assertRaisesRegex(ce.CheckError, "share choice"):
@@ -527,11 +616,11 @@ class ArtifactTest(unittest.TestCase):
     def test_scroll_positions(self):
         base = "activities_typical-day_loaded_en_fs100_411x914_light"
         files = {f"{base}.png": png(seed=1), f"{base}_at-weight.png": png(seed=2), f"{base}_at-1800dp.png": png(seed=3)}
-        p = plan(settings={**SETTINGS, "scroll_to": "top weight 1800"})
+        p = plan(sets=[{**SETTINGS, "scroll_to": "top weight 1800"}])
         self.assertEqual(self.read(files, p), files)
         # Without the top among the positions, an image at the top is not of this run.
         with self.assertRaisesRegex(ce.CheckError, "scroll position"):
-            self.read(files, plan(settings={**SETTINGS, "scroll_to": "weight, 1800"}))
+            self.read(files, plan(sets=[{**SETTINGS, "scroll_to": "weight, 1800"}]))
 
 
 class PushTest(unittest.TestCase):

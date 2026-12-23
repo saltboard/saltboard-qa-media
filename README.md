@@ -51,10 +51,13 @@ evidence/
   The share choices of `share-image` and `share-screen` stand there too, before a scroll position, and a
   `share-image` has the image's own size in px as `<W>x<H>`
   (`share-image_typical-day_loaded_en_fs100_1080x1920_light_at-run-night-story-map.png`).
-  One run renders one screen, data set and state; the other parts vary.
+  A set of settings renders one screen, data set and state; the other parts vary. A run can render several sets
+  ([AGENTS.md](AGENTS.md#several-sets-in-one-run)); then every name starts with the number of its set
+  (`set2_week_typical-day_loaded_en_fs100_411x914_light.png`), so names stay unique and sort by set, also when two sets
+  differ only in settings that a name does not show.
 - **`README.md`** in every subfolder, written by the publish workflow. It records what the file names do not, with
   full URLs (GitHub does not link `owner/repo#n` references in files): the pull request or issue, the rendered
-  commit and why it was chosen, the render settings, the run, the evidence pull request, and a table with the
+  commit and why it was chosen, the render settings (a table for each set), the run, the evidence pull request, and a table with the
   SHA-256 of every rendered image:
 
   ```markdown
@@ -101,12 +104,12 @@ requests that the workflow opened from an `evidence/` branch.
 
 ### Dependency store
 
-A render needs about 1.1 GB of Gradle dependencies. Maven Central refuses runners that ask too often (HTTP 429), and
+A render needs about 1 GB of Gradle dependencies. Maven Central refuses runners that ask too often (HTTP 429), and
 the render then fails although nothing is wrong with the code. So the workflow
 [**Dependency store**](.github/workflows/dependency-store.yml) downloads them every third day, or when it is started by
 hand, and keeps them for 30 days as an artifact of its run. It renders one screen of `main` of `saltboard/saltboard`
-from an empty machine, never a pull request, and stops early while the store for the current dependencies lasts
-another week. When it fails, the previous store stays in use.
+from an empty machine, never a pull request. A scheduled run stops early while the store for the current dependencies
+lasts another week; a run started by hand always makes a new one. When it fails, the previous store stays in use.
 
 **Resolve** finds the store with [`tools/dependency_store.py`](tools/dependency_store.py): the one made for the
 dependency checksums of the commit to render, else the newest. It takes only the single store artifact of a run that is
@@ -118,7 +121,9 @@ described in the
 Without a store a render downloads everything itself, with a warning in its run.
 
 After a dependency change in `saltboard/saltboard`, renders use the newest store and download only what changed; a run
-started by hand (**Actions → Dependency store → Run workflow**) brings the store up to date at once.
+started by hand (**Actions → Dependency store → Run workflow**) brings the store up to date at once. The same goes for
+a change to what a render downloads: the name of a store shows only the dependency checksums, so without that run the
+store keeps files that no render needs until it is renewed.
 
 ### Two scenarios
 
@@ -170,11 +175,18 @@ fails with "expired".
 
 | Limit | Value |
 |---|---|
-| Images per run (subfolder) | 50 |
+| Images per run (subfolder), all sets together | 70 |
+| Sets of settings per run | 9 |
 | Length of an image name | 200 characters |
 | Size of one file | 2 MiB (2,097,152 bytes) |
-| Size of one pull request's evidence | 20 MiB (20,971,520 bytes) |
+| Size of one pull request's evidence | 32 MiB (33,554,432 bytes) |
 | Size of a subfolder `README.md` | 64 KiB |
+
+Why 70 images: the run pushes each one with a REST call of its own, and GitHub
+[allows about 80 calls a minute that create content](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api);
+70 images render in a few minutes and one person can still review them set by set. 32 MiB holds 70 images of the size
+that nine in ten images stay under (about 450 KB). The limits only shape a run: the repository grows by the same images
+whether one run or seven bring them in.
 
 Images are PNG only, at the render's native size, without metadata, so identical renders are byte-identical.
 

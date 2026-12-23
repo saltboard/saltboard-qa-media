@@ -3,7 +3,7 @@
 
 name: Publish evidence
 
-# Renders one screen of the source repository with synthetic data and opens an evidence pull request with the images
+# Renders screens of the source repository with synthetic data and opens an evidence pull request with the images
 # (README.md, "How evidence gets in"; AGENTS.md, "Running Publish evidence"). Started by hand on main only
 # (`workflow_dispatch`, people with write access); a re-run is refused, because the run id names the subfolder.
 #
@@ -79,6 +79,10 @@ on:
         description: "Scroll positions, one image each: top, end, an offset in dp or a card key (e.g. weight, end)"
         type: string
         default: ""
+      sets:
+        description: 'Several sets in one run: JSON list of what differs from the inputs above, e.g. [{},{"screen":"week"}]'
+        type: string
+        default: ""
 
 permissions: {}
 
@@ -127,6 +131,7 @@ jobs:
           INPUT_SEED: ${{ inputs.seed }}
           INPUT_VALUES: ${{ inputs.values }}
           INPUT_SCROLL_TO: ${{ inputs.scroll_to }}
+          INPUT_SETS: ${{ inputs.sets }}
         run: python3 -I tools/publish_evidence.py resolve
 
       - name: Find the dependency store

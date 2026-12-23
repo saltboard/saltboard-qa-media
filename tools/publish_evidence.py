@@ -67,6 +67,11 @@ APPROVE_BY_HAND = ("a maintainer approves the Checks run on the pull request (\"
 # The render settings, in the order of android/docs/qa-screenshots.md.
 SETTINGS_KEYS = ("screen", "data_set", "state", "app_settings", "languages", "system", "seed", "values", "scroll_to")
 MAX_INPUT_LENGTH = 256
+# `sets`: at most this many sets of settings in one run (one digit in the image names) and characters.
+MAX_SETS = 9
+MAX_SETS_LENGTH = 4096
+# The longest `settings` input the render workflow takes.
+MAX_SETTINGS_LENGTH = 8192
 DESCRIPTION = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+){0,4}")
 CHOICE = re.compile(ce._WORD)
 REF = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._/-]{0,199}")
@@ -167,6 +172,36 @@ def validate_settings(raw: dict[str, str]) -> tuple[dict[str, str], list[str]]:
     return settings, problems
 
 
+def _without_repeats(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    if len(dict(pairs)) != len(pairs):
+        raise ValueError("a key appears twice")
+    return dict(pairs)
+
+
+def read_sets(text: str, shared: dict[str, str]) -> tuple[list[dict[str, str]], list[str]]:
+    """The render settings of every set of the run and their problems. `text` is the `sets` input: a JSON list of
+    objects of strings, each with the settings in which a set differs from the `shared` ones, the run's other inputs.
+    Without it the run has one set, the shared settings."""
+    if not text.strip():
+        settings, problems = validate_settings(shared)
+        return [settings], problems
+    try:
+        given = json.loads(text, object_pairs_hook=_without_repeats) if len(text) <= MAX_SETS_LENGTH else None
+    except (ValueError, RecursionError):
+        given = None
+    if (not isinstance(given, list) or not 1 <= len(given) <= MAX_SETS
+            or not all(isinstance(item, dict) and set(item) <= set(SETTINGS_KEYS)
+                       and all(isinstance(value, str) for value in item.values()) for item in given)):
+        return [], [f"sets: a JSON list of 1 to {MAX_SETS} objects of strings, at most {MAX_SETS_LENGTH} characters, "
+                    f"each with keys of {', '.join(SETTINGS_KEYS)} and none twice"]
+    sets, problems = [], []
+    for number, item in enumerate(given, 1):
+        settings, found = validate_settings({**shared, **item})
+        sets.append(settings)
+        problems += [f"set {number}: {problem}" for problem in found]
+    return sets, problems
+
+
 def scroll_positions(scroll_to: str) -> list[str | None]:
     """The distinct positions of `scroll_to` as the render names its images: None for the top (no `_at-` part), `end`,
     `<n>dp` for an offset (digits are always an offset; the render refuses 0 and more than 20000), or the card key;
@@ -262,8 +297,12 @@ def image_count(settings: dict[str, str]) -> int | None:
             * len(scroll_positions(settings["scroll_to"])) * math.prod(len(values) for values in choices))
 
 
-def default_description(settings: dict[str, str]) -> str:
-    """`<screen>-<languages>`, e.g. `activities-de-pl-fr-en`, or `<screen>-all`."""
+def default_description(sets: list[dict[str, str]]) -> str:
+    """`<screen>-<languages>`, e.g. `activities-de-pl-fr-en`, or `<screen>-all`; of several sets their screens and
+    number, e.g. `today-week-3-sets`."""
+    if len(sets) > 1:
+        return "-".join([*dict.fromkeys(settings["screen"] for settings in sets), str(len(sets)), "sets"])
+    settings = sets[0]
     if settings["languages"] == "all":
         return f"{settings['screen']}-all"
     return "-".join([settings["screen"], *language_tags(settings["languages"])])
@@ -274,7 +313,8 @@ def default_description(settings: dict[str, str]) -> str:
 
 @dataclasses.dataclass(frozen=True)
 class Plan:
-    """What one run renders and where the evidence goes; everything else is derived from these values."""
+    """What one run renders and where the evidence goes; everything else is derived from these values. `sets` holds
+    the render settings of each set, every key of SETTINGS_KEYS in each."""
 
     number: int
     kind: str
@@ -284,7 +324,7 @@ class Plan:
     description: str
     date: str
     run_id: str
-    settings: dict[str, str]
+    sets: list[dict[str, str]]
 
     @property
     def top(self) -> str:
@@ -305,6 +345,17 @@ class Plan:
     @property
     def artifact_name(self) -> str:
         return f"{ce.ARTIFACT_PREFIX}{self.run_id}"
+
+    @property
+    def render_settings(self) -> str:
+        """The `settings` input of the render workflow. A run of one set names no `sets`, so commits older than that
+        setting render too."""
+        if len(self.sets) == 1:
+            settings = self.sets[0]
+        else:
+            named = [{key: value for key, value in settings.items() if value} for settings in self.sets]
+            settings = {"sets": json.dumps(named, separators=(",", ":"))}
+        return json.dumps(settings, separators=(",", ":"))
 
     def title(self, source: str) -> str:
         return f"test(evidence): {self.description} ({source}#{self.number})"
@@ -344,9 +395,10 @@ class Plan:
             problems.append("date")
         if not isinstance(self.run_id, str) or not RUN_ID.fullmatch(self.run_id):
             problems.append("run_id")
-        if (not isinstance(self.settings, dict) or set(self.settings) != set(SETTINGS_KEYS)
-                or validate_settings(self.settings) != (self.settings, [])):
-            problems.append("settings")
+        if (not isinstance(self.sets, list) or not 1 <= len(self.sets) <= MAX_SETS
+                or not all(isinstance(settings, dict) and set(settings) == set(SETTINGS_KEYS)
+                           and validate_settings(settings) == (settings, []) for settings in self.sets)):
+            problems.append("sets")
         if not problems and not (ce.NUMBER_FOLDER.fullmatch(self.top) and ce.SUBFOLDER.fullmatch(self.subfolder)
                                  and BRANCH.fullmatch(self.branch)):
             problems.append("folder names")
@@ -382,8 +434,9 @@ class SourceCommits:
         return sha if ce.FULL_SHA.fullmatch(sha) and sha in self.commits else None
 
 
-def read_inputs(env: dict[str, str]) -> tuple[dict[str, str], list[str]]:
-    """The inputs from `INPUT_<NAME>` variables, checked against their allowlists."""
+def read_inputs(env: dict[str, str]) -> tuple[dict[str, str], list[dict[str, str]], list[str]]:
+    """The inputs from `INPUT_<NAME>` variables, checked against their allowlists: `number`, `ref` and `description`,
+    the render settings of each set, and the problems."""
     inputs = {name: env.get(f"INPUT_{name.upper()}", "") for name in ("number", "ref", "description")}
     problems = []
     if not ce.PULL_NUMBER.fullmatch(inputs["number"]):
@@ -395,9 +448,9 @@ def read_inputs(env: dict[str, str]) -> tuple[dict[str, str], list[str]]:
                                   or len(inputs["description"]) > ce.MAX_DESCRIPTION_LENGTH):
         problems.append("description: at most 5 words in lowercase a-z0-9 joined by hyphens, at most "
                         f"{ce.MAX_DESCRIPTION_LENGTH} characters")
-    settings, setting_problems = validate_settings({key: env.get(f"INPUT_{key.upper()}", "") for key in SETTINGS_KEYS})
-    inputs.update(settings)
-    return inputs, problems + setting_problems
+    shared = {key: env.get(f"INPUT_{key.upper()}", "") for key in SETTINGS_KEYS}
+    sets, set_problems = read_sets(env.get("INPUT_SETS", ""), shared)
+    return inputs, sets, problems + set_problems
 
 
 def _open_pull(github: ce.GitHub, source: str, number: int) -> dict:
@@ -469,18 +522,19 @@ def resolve(
     run_id = env.get("GITHUB_RUN_ID", "")
     if not RUN_ID.fullmatch(run_id):
         raise ce.CheckError("GITHUB_RUN_ID is not a run id")
-    inputs, problems = read_inputs(env)
+    inputs, sets, problems = read_inputs(env)
     if problems:
         raise InputError("; ".join(problems))
-    settings = {key: inputs[key] for key in SETTINGS_KEYS}
-    if settings["seed"] == "random":
-        settings["seed"] = pick_seed()
-    description = inputs["description"] or default_description(settings)
+    if any(settings["seed"] == "random" for settings in sets):
+        seed = pick_seed()
+        sets = [{**settings, "seed": seed if settings["seed"] == "random" else settings["seed"]} for settings in sets]
+    description = inputs["description"] or default_description(sets)
     if not CHOICE.fullmatch(description) or len(description) > ce.MAX_DESCRIPTION_LENGTH:
-        raise InputError(f"the description built from the screen and languages is longer than "
+        raise InputError(f"the description built from the settings is longer than "
                          f"{ce.MAX_DESCRIPTION_LENGTH} characters: give a description")
-    count = image_count(settings)
-    if count is not None and count > ce.MAX_IMAGES_PER_SUBFOLDER:
+    # A set whose number of images only the render knows counts as none here; the validator counts the files.
+    count = sum(image_count(settings) or 0 for settings in sets)
+    if count > ce.MAX_IMAGES_PER_SUBFOLDER:
         raise InputError(f"the settings ask for {count} images; at most {ce.MAX_IMAGES_PER_SUBFOLDER} per run")
 
     number = int(inputs["number"])
@@ -488,8 +542,10 @@ def resolve(
     if kind is None:
         raise ce.CheckError(f"{source}#{number} does not exist")
     sha, reason = resolve_commit(github, commits_factory(), source, number, kind, inputs["ref"])
-    plan = Plan(number, kind, sha, reason, inputs["ref"], description, today.isoformat(), run_id, settings)
+    plan = Plan(number, kind, sha, reason, inputs["ref"], description, today.isoformat(), run_id, sets)
     plan.validate()
+    if len(plan.render_settings) > MAX_SETTINGS_LENGTH:
+        raise InputError(f"the settings of all sets together are longer than {MAX_SETTINGS_LENGTH} characters")
 
     status, _ = github.get(f"repos/{media}/contents/{plan.path}?ref=main")
     if status != 404:
@@ -518,12 +574,21 @@ def reason_text(plan: Plan, item: str) -> str:
     return "`main` when the run started (an issue renders `main`)"
 
 
-def _settings_rows(plan: Plan) -> str:
-    rows = []
-    for key in SETTINGS_KEYS:
-        value = plan.settings[key]
-        rows.append(f"| `{key}` | {f'`{value}`' if value else 'empty: the render default'} |")
-    return "\n".join(rows)
+def settings_section(plan: Plan) -> str:
+    """The render settings as Markdown: one table, or a heading and a table for each set of a run of several, which
+    leaves out the settings a set does not name."""
+    several = len(plan.sets) > 1
+    lines = ["## Render settings", ""]
+    if several:
+        lines += ["The file names start with the set. A setting that is not listed has the render's default.", ""]
+    for number, settings in enumerate(plan.sets, 1):
+        if several:
+            lines += [f"### Set {number}", ""]
+        lines += ["| Setting | Value |", "|---|---|"]
+        lines += [f"| `{key}` | {f'`{settings[key]}`' if settings[key] else 'empty: the render default'} |"
+                  for key in SETTINGS_KEYS if settings[key] or not several]
+        lines.append("")
+    return "\n".join(lines)
 
 
 def subfolder_readme(plan: Plan, hashes: dict[str, str], source: str, media: str,
@@ -545,12 +610,7 @@ def subfolder_readme(plan: Plan, hashes: dict[str, str], source: str, media: str
     lines += [
         f"- **Rendered on:** {plan.date} (UTC)",
         "",
-        "## Render settings",
-        "",
-        "| Setting | Value |",
-        "|---|---|",
-        _settings_rows(plan),
-        "",
+        settings_section(plan),
         "## Files",
         "",
         "| File | SHA-256 |",
@@ -577,12 +637,7 @@ def pull_body(plan: Plan, count: int, source: str, media: str) -> str:
         f"- **Render workflow:** `{RENDER_WORKFLOW}`",
         f"- **Run:** <https://github.com/{media}/actions/runs/{plan.run_id}>",
         "",
-        "## Render settings",
-        "",
-        "| Setting | Value |",
-        "|---|---|",
-        _settings_rows(plan),
-        "",
+        settings_section(plan),
         "## Review",
         "",
         ("Opened by the Publish evidence workflow, which also approves the run of the checks on this pull request; "
@@ -644,27 +699,35 @@ def create_commit(github: ce.GitHub, media: str, message: str, tree: str, parent
 
 def read_artifact(path: pathlib.Path, plan: Plan) -> dict[str, bytes]:
     """The PNGs of the run's artifact, which is untrusted: flat regular files within the size limits
-    (check_evidence.artifact_hashes), named by the file-name grammar with the plan's screen, data set, state,
-    scroll positions and share choices, at most MAX_IMAGES_PER_SUBFOLDER. The validator checks every image
-    afterwards."""
+    (check_evidence.artifact_hashes), named by the file-name grammar with the number of a set of the plan (none in a
+    run of one set) and that set's screen, data set, state, scroll positions and share choices, some for every set, at
+    most MAX_IMAGES_PER_SUBFOLDER. The validator checks every image afterwards."""
     ce.artifact_hashes(path)
-    at = at_pattern(plan.settings)
+    several = len(plan.sets) > 1
+    sets = {str(number) if several else None: (settings, at_pattern(settings))
+            for number, settings in enumerate(plan.sets, 1)}
+    empty = set(sets)
     images = {}
     with zipfile.ZipFile(path) as archive:
         for member in archive.infolist():
             match = ce.IMAGE.fullmatch(member.filename)
             if not match:
                 raise ce.CheckError(f"artifact file {ce.show(member.filename)} is not named {ce.IMAGE_GRAMMAR}")
-            if (match["screen"], match["data_set"], match["state"]) != (
-                    plan.settings["screen"], plan.settings["data_set"], plan.settings["state"]):
+            if match["set"] not in sets:
+                raise ce.CheckError(f"artifact file {ce.show(member.filename)} is not of a set of this run")
+            settings, at = sets[match["set"]]
+            if any(match[key] != settings[key] for key in ("screen", "data_set", "state")):
                 raise ce.CheckError(f"artifact file {ce.show(member.filename)} is not of the screen, data set and "
                                     "state of this run")
             if not at.fullmatch(match["scroll"] or ""):
                 raise ce.CheckError(f"artifact file {ce.show(member.filename)} is not of a scroll position or share "
                                     "choice of this run")
             images[member.filename] = archive.read(member)
+            empty.discard(match["set"])
     if not images:
         raise ce.CheckError("the artifact holds no images")
+    if empty:
+        raise ce.CheckError(f"the artifact holds no images of set {', '.join(sorted(empty))}")
     if len(images) > ce.MAX_IMAGES_PER_SUBFOLDER:
         raise ce.CheckError(f"the artifact holds {len(images)} images; at most {ce.MAX_IMAGES_PER_SUBFOLDER} per run")
     return images
@@ -906,10 +969,10 @@ def main(argv: list[str] | None = None) -> int:
             plan = resolve(env, github, lambda: SourceCommits(f"https://github.com/{source}.git", work), source, media,
                            datetime.datetime.now(datetime.timezone.utc).date())
             _output(env, {"plan": plan.to_json(), "sha": plan.sha, "artifact_name": plan.artifact_name,
-                          "settings": json.dumps(plan.settings, separators=(",", ":"))})
+                          "settings": plan.render_settings})
             _summary(env, f"## Publish evidence\n\nFor {source}#{plan.number}, rendering {source}@{plan.sha} "
                           f"({reason_text(plan, f'{source}#{plan.number}')}) into `{plan.path}/`.\n\n"
-                          f"| Setting | Value |\n|---|---|\n{_settings_rows(plan)}\n")
+                          f"{settings_section(plan)}")
             print(f"Rendering {plan.sha} for {source}#{plan.number} into {plan.path}.")
         elif args.command in ("prepare", "push"):
             check_run_context(env)

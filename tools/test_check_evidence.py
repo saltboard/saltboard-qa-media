@@ -251,11 +251,15 @@ class NameTest(unittest.TestCase):
             "week_typical-day_loaded_en_fs100_411x914_light_at-body-battery.png",
             "settings_typical-day_loaded_en_fs100_411x914_dark_at-end.png",
             "settings_typical-day_loaded_en_fs100_411x914_dark_at-1800dp.png",
+            "set2_week_typical-day_loaded_en_fs100_411x914_light_at-weight.png",
         ):
             self.assertTrue(ce.IMAGE.fullmatch(name), name)
         self.assertEqual(ce.IMAGE.fullmatch("week_typical-day_loaded_en_fs100_411x914_light_at-weight.png")["scroll"],
                          "weight")
         self.assertIsNone(ce.IMAGE.fullmatch("week_typical-day_loaded_en_fs100_411x914_light.png")["scroll"])
+        match = ce.IMAGE.fullmatch("set9_week_typical-day_loaded_en_fs100_411x914_light.png")
+        self.assertEqual((match["set"], match["screen"], match["language"]), ("9", "week", "en"))
+        self.assertIsNone(ce.IMAGE.fullmatch("week_typical-day_loaded_en_fs100_411x914_light.png")["set"])
         for name in (
             "today_typical-day_loaded_ar_fs200_360x800_dark.PNG",
             "today_typical-day_loaded_ar_fs200_360x800_dim.png",
@@ -270,6 +274,9 @@ class NameTest(unittest.TestCase):
             "week_typical-day_loaded_en_fs100_411x914_light_at-Weight.png",
             "week_typical-day_loaded_en_fs100_411x914_light_weight.png",
             "week_typical-day_loaded_en_fs100_411x914_light_at-body_battery.png",
+            "set0_week_typical-day_loaded_en_fs100_411x914_light.png",
+            "set10_week_typical-day_loaded_en_fs100_411x914_light.png",
+            "set1_set2_week_typical-day_loaded_en_fs100_411x914_light.png",
         ):
             self.assertFalse(ce.IMAGE.fullmatch(name), name)
         base = "today_typical-day_loaded_en_fs100_411x914_light_at-"
@@ -336,8 +343,8 @@ class ReadmeTest(unittest.TestCase):
         self.assertIn("no file table", self.problems(readme({})))
         self.assertIn("not an image file name", self.problems(readme({"notes.txt": "a" * 64})))
         self.assertIn("twice", self.problems(readme(self.table, extra=f"| `{IMAGE_NAMES[0]}` | `{'b' * 64}` |\n")))
-        many = {f"today_typical-day_loaded_en_fs{85 + i}_360x800_dark.png": "a" * 64 for i in range(51)}
-        self.assertIn("at most 50", self.problems(readme(many)))
+        many = {f"today_typical-day_loaded_en_fs{85 + i}_360x800_dark.png": "a" * 64 for i in range(71)}
+        self.assertIn("at most 70", self.problems(readme(many)))
 
 
 class EvidenceTest(unittest.TestCase):
@@ -402,10 +409,10 @@ class EvidenceTest(unittest.TestCase):
         files = evidence()
         files[0] = added(files[0].path, png(), size=ce.MAX_FILE_BYTES + 1)
         self.assertIn("at most 2097152 per file", errors(run(files)))
-        names = [f"today_typical-day_loaded_en_fs{85 + i}_360x800_dark.png" for i in range(51)]
-        self.assertIn(f'"{ROOT}/{TOP}/{SUB}" has 51 images; at most 50 per run', errors(run(evidence(names=names))))
+        names = [f"today_typical-day_loaded_en_fs{85 + i}_360x800_dark.png" for i in range(71)]
+        self.assertIn(f'"{ROOT}/{TOP}/{SUB}" has 71 images; at most 70 per run', errors(run(evidence(names=names))))
         files = []
-        for i in range(11):
+        for i in range(17):
             sub = f"2026-12-13_{49100000010 + i}_5b7a7c0_today"
             subfolder = evidence(sub=sub, run_id=str(49100000010 + i), seed=i)
             subfolder[0] = added(subfolder[0].path, subfolder[0].read(), size=ce.MAX_FILE_BYTES)
@@ -419,7 +426,16 @@ class EvidenceTest(unittest.TestCase):
         self.assertIn("fs50 is outside", message)
         self.assertIn("100x800 dp is outside", message)
         names = [IMAGE_NAMES[0], "week_typical-day_loaded_en_fs100_360x800_dark.png"]
-        self.assertIn("the images mix 2", errors(run(evidence(names=names))))
+        self.assertIn("a run without sets has one screen, data set and state; the images mix 2",
+                      errors(run(evidence(names=names))))
+
+    def test_sets(self):
+        today, week = IMAGE_NAMES[0], "week_typical-day_loaded_en_fs100_360x800_dark.png"
+        # Two sets may render the same screen: their settings are in README.md only.
+        self.assertEqual(errors(run(evidence(names=[f"set1_{today}", f"set2_{week}", f"set3_{today}"]))), "")
+        self.assertIn("set 2 has one screen, data set and state; the images mix 2",
+                      errors(run(evidence(names=[f"set1_{today}", f"set2_{week}", f"set2_{today}"]))))
+        self.assertIn("every image names its set", errors(run(evidence(names=[today, f"set2_{week}"]))))
 
     def test_provenance(self):
         files = evidence()

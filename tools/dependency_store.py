@@ -10,7 +10,8 @@ it reads the REST API, downloads no artifact and runs no code of the source repo
   same files. Only artifacts of trusted runs count (`stores`). Without one, or when anything goes wrong, the output is
   `none` and the render downloads everything itself: the store never fails a render.
 - `plan`: for the store workflow, the commit on `main` of the source repository to store the dependencies of (`sha`)
-  and whether a new store is needed (`needed`).
+  and whether a new store is needed (`needed`): always in a run started by hand, for example after a change to what a
+  render downloads, which the checksums do not show.
 
 The repositories come from `SOURCE_REPOSITORY` and `MEDIA_REPOSITORY`, the token from `GITHUB_TOKEN`.
 """
@@ -151,15 +152,16 @@ def find(github: ce.GitHub, source: str, media: str, sha: str) -> Store | None:
     return next(iter(exact or found), None)
 
 
-def plan(github: ce.GitHub, source: str, media: str, now: datetime.datetime) -> tuple[str, bool]:
-    """The head of `main` of the source repository, and whether it lacks a store that lasts."""
+def plan(github: ce.GitHub, source: str, media: str, now: datetime.datetime, by_hand: bool) -> tuple[str, bool]:
+    """The head of `main` of the source repository, and whether it lacks a store that lasts or the run was started by
+    hand."""
     sha = main_commit(github, source)
     version = GRADLE_VERSION.search(source_file(github, source, RENDER_WORKFLOW, sha).decode("utf-8"))
     if not version:
         raise ce.CheckError(f"{RENDER_WORKFLOW} of {source} names no Gradle version")
     name = f"dependencies-{version[1]}-{hashlib.sha256(source_file(github, source, CHECKSUMS, sha)).hexdigest()}"
     lasting = any(store.name == name and store.expires - now > RENEW_BEFORE for store in stores(github, media))
-    return sha, not lasting
+    return sha, by_hand or not lasting
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -170,9 +172,10 @@ def main(argv: list[str] | None = None) -> int:
         source, media = ce._repositories()
         github = ce.GitHub(os.environ.get("GITHUB_TOKEN") or None)
         if command == "plan":
-            sha, needed = plan(github, source, media, datetime.datetime.now(datetime.timezone.utc))
+            by_hand = os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+            sha, needed = plan(github, source, media, datetime.datetime.now(datetime.timezone.utc), by_hand)
             output = f"sha={sha}\nneeded={str(needed).lower()}\n"
-            print(f"{source}@{sha}: {'a new store is needed' if needed else 'its store is current'}.")
+            print(f"{source}@{sha}: {'a new store is made' if needed else 'its store is current'}.")
         else:
             store, problem = None, "there is none"
             try:
