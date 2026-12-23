@@ -85,10 +85,12 @@ SCROLL_POSITION = re.compile(ce._WORD)
 MAX_SCROLL_POSITION_LENGTH = 32
 MAX_SCROLL_POSITIONS = 10
 # The share choices of `app_settings`, by screen, in the order the render names them in an image's `_at-` part; several
-# values are joined with dots, `all` is every value, and a scene that is `default` or not given is not named.
+# values are joined with dots, `all` is every value, and what is not chosen is not named: `share_parts` 1, `share_name`
+# off, and a scene that is `default` or not given.
 SHARE_CHOICES = {
-    "share-image": ("share_sport", "share_style", "share_format", "share_background", "share_scene"),
-    "share-screen": ("share_style", "share_format", "share_background"),
+    "share-image": ("share_sport", "share_parts", "share_name", "share_style", "share_format", "share_background",
+                    "share_scene"),
+    "share-screen": ("share_parts", "share_name", "share_style", "share_format", "share_background"),
 }
 # Why a commit was rendered: the `ref` input, or the default for the number's type and state.
 REASONS = ("ref", "head", "merge", "main")
@@ -195,6 +197,17 @@ def share_choices(settings: dict[str, str]) -> dict[str, list[str]]:
     return choices
 
 
+def _optional_word(key: str, values: list[str]) -> str:
+    """The pattern of `<n>-parts-` (`share_parts`) or `named-` (`share_name`), each named only when it is chosen."""
+    if key == "share_name":
+        named = [value for value in values if value in ("on", "all")]
+        return f"(?:named-){'?' if len(values) > 1 or 'all' in values else ''}" if named else ""
+    if "all" in values:
+        return "(?:[2-9]-parts-)?"
+    joined = [re.escape(value) for value in values if value != "1"]
+    return f"(?:(?:{'|'.join(joined)})-parts-){'?' if '1' in values else ''}" if joined else ""
+
+
 def at_pattern(settings: dict[str, str]) -> re.Pattern[str]:
     """What the `_at-` part of the run's images may be, "" for none: the share choices of the run, if its screen has
     any, followed by the scroll position. A choice left to the render's default or to `all` may be any word."""
@@ -205,14 +218,17 @@ def at_pattern(settings: dict[str, str]) -> re.Pattern[str]:
     words = []
     scene = "(?:)"
     for key in SHARE_CHOICES[settings["screen"]]:
+        if key in ("share_parts", "share_name"):
+            words.append(_optional_word(key, choices.get(key, [])))
+            continue
         values = choices.get(key, ["all"])
         word = ce._WORD if "all" in values else "|".join(re.escape(value) for value in values if value != "default")
         if key != "share_scene":
-            words.append(f"(?:{word})")
+            words.append(f"(?:{word})-")
         elif key in choices:
             scene = f"(?:-(?:{word})){'?' if 'default' in values else ''}" if word else "(?:)"
     scroll = "|".join(f"-{re.escape(position)}" if position else "" for position in positions)
-    return re.compile(f"{'-'.join(words)}{scene}(?:{scroll})")
+    return re.compile(f"{''.join(words).removesuffix('-')}{scene}(?:{scroll})")
 
 
 def language_tags(languages: str) -> list[str]:

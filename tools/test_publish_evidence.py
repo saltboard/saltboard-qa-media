@@ -204,6 +204,7 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual(pe.validate_settings({**share, "app_settings": listed})[1], [])
         self.assertEqual(pe.image_count({**share, "app_settings": listed}), 3 * 2 * 2)
         # Only the render knows how many values `all` stands for.
+        self.assertEqual(pe.image_count({**share, "app_settings": "share_parts=2.3, share_name=on.off"}), 2 * 2)
         self.assertIsNone(pe.image_count({**share, "app_settings": "share_sport=all"}))
         # The choices belong to the share screens only (the render refuses them elsewhere).
         self.assertEqual(pe.image_count({**SETTINGS, "app_settings": "share_style=all"}), 4)
@@ -494,6 +495,19 @@ class ArtifactTest(unittest.TestCase):
         self.assertTrue(matches("share-image", winter + ".default", "run-sunset-story-map"))
         self.assertFalse(matches("share-image", "share_background=map, share_scene=default",
                                  "run-sunset-story-map-winter"))
+        joined = "share_sport=wakesurf, share_parts=2.3, share_name=off, share_style=sunset"
+        self.assertTrue(matches("share-image", joined, "wakesurf-2-parts-sunset-story-map"))
+        self.assertFalse(matches("share-image", joined, "wakesurf-4-parts-sunset-story-map"))
+        self.assertFalse(matches("share-image", joined, "wakesurf-sunset-story-map"))
+        self.assertFalse(matches("share-image", joined, "wakesurf-2-parts-named-sunset-story-map"))
+        named = "share_sport=run, share_parts=1.2, share_name=on.off"
+        self.assertTrue(matches("share-image", named, "run-sunset-story-map"))
+        self.assertTrue(matches("share-image", named, "run-2-parts-named-sunset-story-map"))
+        self.assertFalse(matches("share-image", "share_sport=run, share_name=on, share_style=sunset",
+                                 "run-sunset-story-map"))
+        self.assertTrue(matches("share-screen", "share_parts=3", "3-parts-sunset-story-map-end", "top, end"))
+        self.assertFalse(matches("share-screen", "share_parts=3", "2-parts-sunset-story-map"))
+        self.assertFalse(matches("share-screen", "share_style=night", "3-parts-night-story-map"))
         self.assertTrue(matches("share-screen", "", ""))
         self.assertTrue(matches("share-screen", "share_style=night", "night-story-map-end", "top, end"))
         self.assertTrue(matches("share-screen", "share_style=night", "night-story-map", "top, end"))
