@@ -62,19 +62,20 @@ The inputs:
   at the start. Empty: an open pull request renders its head, a merged one its merge commit, an issue `main`; a
   pull request closed without merging needs a `ref`. A given `ref` always wins.
 - **`description`** (optional): at most 5 words in lowercase `a-z0-9` joined by hyphens; it names the subfolder
-  and the PR title. Empty: built from the screen and languages.
+  and the PR title. Empty: built from the screen and languages, or from the screens and number of the sets.
 - **Render settings**: `screen`, `data_set`, `state`, `app_settings`, `languages`, `system`, `seed`, `values`,
   `scroll_to`. Their values are described in one place only, the main repository's
   [`android/docs/qa-screenshots.md`](https://github.com/saltboard/saltboard/blob/main/android/docs/qa-screenshots.md).
   This workflow only checks their grammar; `seed=random` is replaced here by the number it picks, so the subfolder
   `README.md` and the pull request record the seed that rendered the images.
+- **`sets`** (optional): several sets of render settings in one run ([below](#several-sets-in-one-run)).
 
 Each run opens one evidence pull request; its description states what was rendered and why. A failed run is not
-re-run: its run id names the subfolder, so a new run is started instead. A run renders at most 50 images: more are
-refused before rendering when the inputs give the count (each `scroll_to` position and each combination of share
-choices multiplies it: every language, font scale, window and theme is rendered once per position and choice), and
-with `languages=all` or a share choice `all`, whose count only the render knows, by the validator before anything is
-pushed.
+re-run: its run id names the subfolder, so a new run is started instead. A run renders at most 70 images, all
+sets together: more are refused before rendering when the inputs give the count (each `scroll_to` position and each
+combination of share choices multiplies it: every language, font scale, window and theme is rendered once per position
+and choice), and with `languages=all` or a share choice `all`, whose count only the render knows, by the validator
+before anything is pushed.
 
 **Fork pull requests.** Rendering a pull request runs its code. Before starting a run for a pull request from a
 fork, read its diff, as with "Approve and run".
@@ -84,6 +85,23 @@ approval, because `github-actions[bot]` counts as an outside contributor; the pu
 and reports it in the run summary. If the job warns that it could not, or the checks of the evidence pull request
 still wait, a maintainer opens the evidence pull request and clicks **Approve and run** (**Approve workflows to
 run**). It adds only images and a `README.md`, so the code that runs is the checks of `main`.
+
+### Several sets in one run
+
+Most of a run's time goes into preparing the build, whatever it renders. So everything a pull request needs goes into as
+few runs as the limit allows: `sets` is a JSON list of 1 to 9 objects of strings, each with the render settings in which
+a set differs from the run's other inputs. `""` is the render's default, except for `screen`, `data_set`, `state` and
+`languages`, which always need a value. Today in two themes, Week in English and Arabic, and the skeletons of Today:
+
+```sh
+gh api -X POST repos/saltboard/saltboard-qa-media/actions/workflows/publish-evidence.yml/dispatches \
+  -f ref=main -f 'inputs[number]=<pull request>' -f 'inputs[languages]=en' -f 'inputs[description]=today-week' \
+  -f 'inputs[sets]=[{"system":"theme=light,dark"},{"screen":"week","languages":"en, ar"},{"state":"loading"}]'
+```
+
+The images of set 2 are named `set2_…`, and the subfolder's `README.md` and the pull request list the settings of every
+set. A set that fails fails the whole run, whose log names it. A commit older than `sets` refuses a run of several sets
+and renders a run of one.
 
 ### Example runs
 

@@ -5,11 +5,11 @@ name: Dependency store
 
 # Keeps the Gradle dependencies of the renders as an artifact, so that a render does not download them from Maven
 # Central, which refuses runners that ask too often (README.md, "Dependency store"). Every third day, and by hand after
-# a dependency change in the source repository; only on main.
+# a change in the source repository to its dependencies or to what a render downloads; only on main.
 #
 # plan -> store:
 # - `plan` (read-only) runs only this repository's tools: it takes the head of the source repository's main and stops
-#   when a store for its dependency checksums exists and lasts another week.
+#   a scheduled run when a store for its dependency checksums exists and lasts another week.
 # - `store` (read-only, no secrets) renders one screen of that commit through the source repository's render workflow,
 #   which starts without a store, accepts for this only a commit on main, and uploads what Gradle downloaded, checked
 #   against the commit's checksums, as an artifact of this run.

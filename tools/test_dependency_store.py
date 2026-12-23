@@ -160,12 +160,14 @@ class PlanTest(unittest.TestCase):
         }
         for name, (artifacts, needed) in cases.items():
             with self.subTest(name):
-                self.assertEqual(ds.plan(FakeGitHub([(store_run(), artifacts)]), SOURCE, MEDIA, NOW), (SHA, needed))
+                github = FakeGitHub([(store_run(), artifacts)])
+                self.assertEqual(ds.plan(github, SOURCE, MEDIA, NOW, by_hand=False), (SHA, needed))
+                self.assertEqual(ds.plan(github, SOURCE, MEDIA, NOW, by_hand=True), (SHA, True))
 
     def test_no_gradle_version(self):
         github = FakeGitHub(answers={FakeGitHub.content(ds.RENDER_WORKFLOW): FakeGitHub.file(b"env:\n")})
         with self.assertRaisesRegex(ce.CheckError, "Gradle version"):
-            ds.plan(github, SOURCE, MEDIA, NOW)
+            ds.plan(github, SOURCE, MEDIA, NOW, by_hand=False)
 
 
 class MainTest(unittest.TestCase):

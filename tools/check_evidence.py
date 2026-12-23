@@ -54,9 +54,9 @@ import zlib
 from collections.abc import Callable, Iterable
 
 # Limits (README.md, "Limits").
-MAX_IMAGES_PER_SUBFOLDER = 50
+MAX_IMAGES_PER_SUBFOLDER = 70
 MAX_FILE_BYTES = 2 * 1024 * 1024
-MAX_PR_BYTES = 20 * 1024 * 1024
+MAX_PR_BYTES = 32 * 1024 * 1024
 MAX_README_BYTES = 64 * 1024
 # Repository size budget in KiB, as the REST API reports `size`.
 BUDGET_WARN_KIB = 700 * 1024
@@ -95,14 +95,14 @@ SUBFOLDER = re.compile(
 # from an artifact that untrusted code may have written.
 MAX_IMAGE_NAME_LENGTH = 200
 IMAGE = re.compile(
-    rf"(?=.{{1,{MAX_IMAGE_NAME_LENGTH}}}\Z)(?P<screen>{_WORD})_(?P<data_set>{_WORD})_(?P<state>{_WORD})"
+    rf"(?=.{{1,{MAX_IMAGE_NAME_LENGTH}}}\Z)(?:set(?P<set>[1-9])_)?(?P<screen>{_WORD})_(?P<data_set>{_WORD})_(?P<state>{_WORD})"
     r"_(?P<language>[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})*)_fs(?P<font>[0-9]{2,3})"
     r"_(?P<width>[0-9]{3,4})x(?P<height>[0-9]{3,4})_(?P<theme>light|dark)"
     rf"(?:_at-(?P<scroll>{_WORD}))?\.png"
 )
-# The image name grammar in words, for messages; `_at-<position>` names a scroll position other than the top,
-# or the share choices of a share image.
-IMAGE_GRAMMAR = ("<screen>_<data set>_<state>_<language>_fs<font>_<W>x<H>_<theme>[_at-<position>].png "
+# The image name grammar in words, for messages; `set<n>_` names the set of settings in a run of several,
+# `_at-<position>` a scroll position other than the top, or the share choices of a share image.
+IMAGE_GRAMMAR = ("[set<n>_]<screen>_<data set>_<state>_<language>_fs<font>_<W>x<H>_<theme>[_at-<position>].png "
                  f"(at most {MAX_IMAGE_NAME_LENGTH} characters)")
 PULL_NUMBER = re.compile(r"[1-9][0-9]{0,5}")
 FULL_SHA = re.compile(r"[0-9a-f]{40}")
@@ -735,17 +735,21 @@ def _check_subfolder(
     if len(images) > MAX_IMAGES_PER_SUBFOLDER:
         report.error(f"{show(sub.path)} has {len(images)} images; at most {MAX_IMAGES_PER_SUBFOLDER} per run")
 
-    runs = set()
+    # The screen, data set and state of each set; a run of one set has no set in its names (None).
+    sets: dict[str | None, set[tuple[str, ...]]] = {}
     for name, file in sorted(images.items()):
         match = IMAGE.fullmatch(name)
-        runs.add((match["screen"], match["data_set"], match["state"]))
+        sets.setdefault(match["set"], set()).add((match["screen"], match["data_set"], match["state"]))
         if int(match["font"]) not in FONT_PERCENT:
             report.error(f"{show(file.path)}: font scale fs{match['font']} is outside fs85 to fs200")
         if int(match["width"]) not in WINDOW_DP or int(match["height"]) not in WINDOW_DP:
             report.error(f"{show(file.path)}: window {match['width']}x{match['height']} dp is outside 240 to 2400")
-    if len(runs) > 1:
-        report.error(f"{show(sub.path)}: one run renders one screen, data set and state; the images mix "
-                     f"{len(runs)}")
+    if None in sets and len(sets) > 1:
+        report.error(f"{show(sub.path)}: either every image names its set (set<n>_) or none does")
+    for number, kinds in sets.items():
+        if len(kinds) > 1:
+            report.error(f"{show(sub.path)}: {f'set {number}' if number else 'a run without sets'} has one screen, "
+                         f"data set and state; the images mix {len(kinds)}")
 
     hashes: dict[str, str] = {}
     if readme is not None and readme.regular and readme.size <= MAX_FILE_BYTES:
