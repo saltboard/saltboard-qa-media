@@ -416,6 +416,23 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def run_problems(run: dict, media: str, workflow: str, events: tuple[str, ...]) -> list[str]:
+    """Why `run` is not a run of `workflow` of `media` itself, started with one of `events` on `main`. That its commit
+    is on the history of `main` is for the caller to check: a run started from a tag named main also says `main`."""
+    problems = []
+    if (run.get("repository") or {}).get("full_name") != media:
+        problems.append(f"it belongs to another repository than {media}")
+    if (run.get("head_repository") or {}).get("full_name") != media:
+        problems.append("its workflow comes from a fork")
+    if str(run.get("path", "")).split("@")[0] != workflow:
+        problems.append(f"it is not a run of {workflow}")
+    if run.get("event") not in events or run.get("head_branch") != "main":
+        problems.append(f"it was not started with {' or '.join(events)} on main")
+    if not FULL_SHA.fullmatch(str(run.get("head_sha", ""))):
+        problems.append("it has no commit")
+    return problems
+
+
 class GitHub:
     """The REST calls the checks make, all reads. Redirects are not followed: a transferred issue is refused, and an
     artifact's download address is fetched without the token."""
@@ -485,17 +502,7 @@ class GitHub:
         status, run = self.get(f"repos/{media}/actions/runs/{run_id}")
         if status != 200 or run.get("id") != int(run_id):
             raise CheckError(f"run {run_id} is not a run of {media} (HTTP {status})")
-        problems = []
-        if (run.get("repository") or {}).get("full_name") != media:
-            problems.append(f"it belongs to another repository than {media}")
-        if (run.get("head_repository") or {}).get("full_name") != media:
-            problems.append("its workflow comes from a fork")
-        if str(run.get("path", "")).split("@")[0] != PUBLISH_WORKFLOW:
-            problems.append(f"it is not a run of {PUBLISH_WORKFLOW}")
-        if run.get("event") != "workflow_dispatch" or run.get("head_branch") != "main":
-            problems.append("it was not started with workflow_dispatch on main")
-        if not FULL_SHA.fullmatch(str(run.get("head_sha", ""))):
-            problems.append("it has no commit")
+        problems = run_problems(run, media, PUBLISH_WORKFLOW, ("workflow_dispatch",))
         if problems:
             raise CheckError(f"run {run_id} cannot hold evidence: {'; '.join(problems)}")
         return run

@@ -75,7 +75,8 @@ The workflow [**Publish evidence**](.github/workflows/publish-evidence.yml) brin
 1. **A run is started here** on `main`, never from `saltboard/saltboard`: **Actions → Publish evidence → Run
    workflow**, with the pull request or issue number and the render settings
    ([AGENTS.md](AGENTS.md#running-publish-evidence)). Its job **Resolve** validates the inputs, resolves the commit
-   to render to a full SHA of `saltboard/saltboard` and plans the subfolder. **Render** renders that commit
+   to render to a full SHA of `saltboard/saltboard`, plans the subfolder and finds the
+   [dependency store](#dependency-store). **Render** renders that commit
    through the callable render workflow of `saltboard/saltboard`, without any token, and uploads the PNGs as an
    artifact of the run, kept 30 days. **Publish** never runs any of the rendered code: it takes only that artifact,
    checks it, writes the subfolder with its `README.md` and validates everything with the same validator as the
@@ -97,6 +98,27 @@ The workflow [**Publish evidence**](.github/workflows/publish-evidence.yml) brin
 Evidence pull requests that stay unmerged for **14 days** are closed with a comment, and their branches deleted,
 by the daily [stale pull request cleanup](.github/workflows/cleanup-evidence-prs.yml). It touches only open pull
 requests that the workflow opened from an `evidence/` branch.
+
+### Dependency store
+
+A render needs about 1.1 GB of Gradle dependencies. Maven Central refuses runners that ask too often (HTTP 429), and
+the render then fails although nothing is wrong with the code. So the workflow
+[**Dependency store**](.github/workflows/dependency-store.yml) downloads them every third day, or when it is started by
+hand, and keeps them for 30 days as an artifact of its run. It renders one screen of `main` of `saltboard/saltboard`
+from an empty machine, never a pull request, and stops early while the store for the current dependencies lasts
+another week. When it fails, the previous store stays in use.
+
+**Resolve** finds the store with [`tools/dependency_store.py`](tools/dependency_store.py): the one made for the
+dependency checksums of the commit to render, else the newest. It takes only the single store artifact of a run that is
+trusted: a successful run of that workflow, of this repository and not a fork, started by its schedule or by hand on
+`main`, at a commit of `main`; the artifact must have been uploaded while the run went on. **Render** gets the
+artifact's id and digest and checks the content before any rendered code runs; how, and what remains to trust, is
+described in the
+[render's documentation](https://github.com/saltboard/saltboard/blob/main/android/docs/qa-screenshots.md#dependency-store).
+Without a store a render downloads everything itself, with a warning in its run.
+
+After a dependency change in `saltboard/saltboard`, renders use the newest store and download only what changed; a run
+started by hand (**Actions → Dependency store → Run workflow**) brings the store up to date at once.
 
 ### Two scenarios
 
@@ -124,7 +146,7 @@ fails with "expired".
 |---|---|
 | **Evidence structure** | Tells the two kinds of pull requests apart and validates evidence with [`tools/check_evidence.py`](tools/check_evidence.py) |
 | **PR title and commits** | The PR title and every commit follow Conventional Commits (a copy of the check of `saltboard/saltboard`) |
-| **Validator tests** | The validator's unit tests |
+| **Validator tests** | The unit tests of the validator and the other tools |
 | **No Actions cache** | No workflow or action of this repository uses an Actions cache |
 
 **Two kinds of pull requests**, never mixed in one:
