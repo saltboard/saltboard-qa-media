@@ -90,8 +90,8 @@ run**). It adds only images and a `README.md`, so the code that runs is the chec
 
 Most of a run's time goes into preparing the build, whatever it renders. So everything a pull request needs goes into as
 few runs as the limit allows: `sets` is a JSON list of 1 to 9 objects of strings, each with the render settings in which
-a set differs from the run's other inputs (`""` is the render's default). Today in two themes, Week in English and
-Arabic, and the skeletons of Today:
+a set differs from the run's other inputs. `""` is the render's default, except for `screen`, `data_set`, `state` and
+`languages`, which always need a value. Today in two themes, Week in English and Arabic, and the skeletons of Today:
 
 ```sh
 gh api -X POST repos/saltboard/saltboard-qa-media/actions/workflows/publish-evidence.yml/dispatches \

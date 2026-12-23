@@ -692,6 +692,23 @@ class PushTest(unittest.TestCase):
         with self.assertRaisesRegex(ce.CheckError, "another SHA"):
             pe.push(self.work, self.plan, github, SOURCE, MEDIA)
 
+    def test_refused_upload_is_made_again(self):
+        def refuse(times, status):
+            answers = iter([(status, {})] * times)
+            return {("POST", r".*/git/blobs"): lambda body: next(answers, None) or (
+                201, {"sha": pe.git_blob_sha(base64.b64decode(body["content"]))})}
+
+        for status in (403, 429):
+            sleeps = []
+            published = pe.push(self.work, self.plan, FakeGitHub(answers=refuse(pe.MAX_UPLOAD_WAITS, status)), SOURCE,
+                                MEDIA, sleep=sleeps.append)
+            self.assertEqual((published.number, sleeps), (12, [60] * pe.MAX_UPLOAD_WAITS))
+        for times, status in ((pe.MAX_UPLOAD_WAITS + 1, 403), (1, 422)):
+            github = FakeGitHub(answers=refuse(times, status))
+            with self.assertRaisesRegex(ce.CheckError, f"HTTP {status}"):
+                pe.push(self.work, self.plan, github, SOURCE, MEDIA, sleep=lambda _: None)
+            self.assertFalse([path for method, path, _ in github.calls if path.endswith("/git/refs")])
+
     def test_extra_file(self):
         (self.work / "root" / self.plan.path / "notes.md").write_text("x")
         with self.assertRaisesRegex(ce.CheckError, "one README.md only"):

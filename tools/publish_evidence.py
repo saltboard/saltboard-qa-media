@@ -51,6 +51,8 @@ BRANCH = re.compile(rf"{re.escape(BRANCH_PREFIX)}(?P<top>{ce.NUMBER_FOLDER.patte
 # Evidence pull requests left unmerged for this many days are closed. Artifacts are kept longer (30 days), so checks
 # that run again before that still find them.
 STALE_DAYS = 14
+# How often the upload of one file waits a minute when GitHub refuses it (create_blob).
+MAX_UPLOAD_WAITS = 3
 # The account that opens evidence pull requests (GITHUB_TOKEN).
 BOT_LOGIN = "github-actions[bot]"
 # The render workflow and the ref the Publish evidence workflow calls it at, recorded in each README.md.
@@ -677,12 +679,28 @@ def _sha(answer: dict, what: str) -> str:
     return sha
 
 
-def create_tree(github: ce.GitHub, media: str, base_tree: str, files: dict[str, bytes]) -> str:
+def create_blob(github: ce.GitHub, media: str, data: bytes, sleep=time.sleep) -> dict:
+    """Uploads a file. A full run comes close to GitHub's limit of about 80 calls a minute that create content, and
+    runs side by side share it, so a refused upload (HTTP 403 or 429) is made again after a minute, at most
+    MAX_UPLOAD_WAITS times."""
+    path = f"repos/{media}/git/blobs"
+    body = {"content": base64.b64encode(data).decode("ascii"), "encoding": "base64"}
+    for _ in range(MAX_UPLOAD_WAITS):
+        status, answer = github.send("POST", path, body)
+        if status == 201:
+            return answer
+        if status not in (403, 429):
+            raise ce.CheckError(f"POST {path} answered HTTP {status}")
+        print(f"GitHub refuses an upload (HTTP {status}); it is made again in a minute.")
+        sleep(60)
+    return call(github, "POST", path, body)
+
+
+def create_tree(github: ce.GitHub, media: str, base_tree: str, files: dict[str, bytes], sleep=time.sleep) -> str:
     """Uploads each file as a blob (its SHA checked against the content) and returns a new tree on `base_tree`."""
     entries = []
     for path, data in sorted(files.items()):
-        answer = call(github, "POST", f"repos/{media}/git/blobs",
-                      {"content": base64.b64encode(data).decode("ascii"), "encoding": "base64"})
+        answer = create_blob(github, media, data, sleep)
         if _sha(answer, "blob") != git_blob_sha(data):
             raise ce.CheckError(f"the blob of {path} has another SHA than its content")
         entries.append({"path": path, "mode": "100644", "type": "blob", "sha": answer["sha"]})
@@ -841,7 +859,7 @@ def push(work: pathlib.Path, plan: Plan, github: ce.GitHub, source: str, media: 
             or len(files) != len(list(folder.iterdir()))):
         raise ce.CheckError(f"{plan.path} must hold the images and one README.md only")
 
-    tree = create_tree(github, media, base["tree"], files)
+    tree = create_tree(github, media, base["tree"], files, sleep)
     commit = create_commit(github, media, plan.title(source), tree, base["commit"])
     status, _ = github.send("POST", f"repos/{media}/git/refs", {"ref": f"refs/heads/{plan.branch}", "sha": commit})
     if status != 201:
@@ -866,7 +884,7 @@ def push(work: pathlib.Path, plan: Plan, github: ce.GitHub, source: str, media: 
     table, problems = ce.check_readme(readme, sub, source, media)
     if problems or table != hashes:
         raise ce.CheckError(f"the README.md with the pull request link is invalid: {'; '.join(problems)}")
-    linked = create_tree(github, media, tree, {f"{plan.path}/{ce.README}": readme})
+    linked = create_tree(github, media, tree, {f"{plan.path}/{ce.README}": readme}, sleep)
     head = create_commit(github, media, "test(evidence): link the evidence pull request in README.md", linked, commit)
     call(github, "PATCH", f"repos/{media}/git/refs/heads/{plan.branch}", {"sha": head, "force": False})
 

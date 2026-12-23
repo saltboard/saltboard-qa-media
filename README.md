@@ -57,8 +57,8 @@ evidence/
   differ only in settings that a name does not show.
 - **`README.md`** in every subfolder, written by the publish workflow. It records what the file names do not, with
   full URLs (GitHub does not link `owner/repo#n` references in files): the pull request or issue, the rendered
-  commit and why it was chosen, the render settings (a table for each set), the run, the evidence pull request, and a table with the
-  SHA-256 of every rendered image:
+  commit and why it was chosen, the render settings (a table for each set), the run, the evidence pull request, and a
+  table with the SHA-256 of every rendered image:
 
   ```markdown
   | File | SHA-256 |
@@ -184,9 +184,10 @@ fails with "expired".
 
 Why 70 images: the run pushes each one with a REST call of its own, and GitHub
 [allows about 80 calls a minute that create content](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api);
-70 images render in a few minutes and one person can still review them set by set. 32 MiB holds 70 images of the size
-that nine in ten images stay under (about 450 KB). The limits only shape a run: the repository grows by the same images
-whether one run or seven bring them in.
+when it refuses an upload, for example because runs go side by side, the run waits a minute and tries again. 70 images
+render in a few minutes and one person can still review them set by set. 32 MiB holds 70 images of the size that nine
+in ten images stay under (about 450 KB). The limits only shape a run: the repository grows by the same images whether
+one run or seven bring them in.
 
 Images are PNG only, at the render's native size, without metadata, so identical renders are byte-identical.
 
