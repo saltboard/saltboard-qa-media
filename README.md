@@ -145,7 +145,7 @@ path filters. Its jobs are the required checks of ruleset `main`, which names th
 a merged or closed pull request is edited, and give the same result as before: the checks compare the pull
 request's base and head commits, and fetch them by SHA when the checkout lacks them (after the merge the head is on
 no branch). The check of an evidence pull request also downloads its run's artifact again, so after 30 days it
-fails with "expired", and it follows today's rules, so an older one with PNGs fails too.
+fails with "expired".
 
 | Check | What it does |
 |---|---|
