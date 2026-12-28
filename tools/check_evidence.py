@@ -278,8 +278,8 @@ def _check_pixels(compressed: bytes, width: int, height: int, depth: int, colour
 def check_webp(data: bytes) -> list[str]:
     """Problems of one WebP: only the plain container of one still lossless image is allowed, a RIFF header and a single
     `VP8L` chunk. Metadata (EXIF, XMP, a colour profile), animation and lossy images need other chunks. The pixels are
-    not decoded, because the standard library cannot: the render reads every image back before it uploads it, and
-    the review looks at it."""
+    not decoded, because the standard library cannot: a broken bitstream, or bytes after its end inside the chunk, pass
+    (README.md, "Image format")."""
     if len(data) < 12 or data[:4] != b"RIFF" or data[8:12] != b"WEBP":
         return ["no WebP signature"]
     if struct.unpack("<I", data[4:8])[0] != len(data) - 8:

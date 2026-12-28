@@ -197,9 +197,11 @@ encodes the images and reads each one back before it uploads it. **Older evidenc
 The check goes by the ending of the file name:
 
 - **`.webp`**: one still lossless image and nothing else, a RIFF header and a single `VP8L` chunk with the right sizes, at
-  most 9,600 px on a side. Metadata (EXIF, XMP, a colour profile), animation and lossy images need other chunks and are
-  refused. The pixels are not decoded, because Python's standard library cannot: the comparison in the render and the
-  review cover them.
+  most 9,600 px on a side and 256 MiB when decoded. Metadata (EXIF, XMP, a colour profile), animation and lossy images
+  need other chunks and are refused. The pixels are not decoded, because Python's standard library cannot, so a broken
+  bitstream, or bytes hidden after its end inside the chunk, passes. The comparison in the render finds a faulty encoder,
+  but not rendered code that tampers with the job: against that stands reading the diff of a fork's pull request before
+  the run ([AGENTS.md](AGENTS.md#running-publish-evidence)) and looking at the images in the review.
 - **`.png`**: signature, chunk structure and CRCs, pixel data that decodes, no metadata chunks such as `tEXt`, `iTXt`,
   `zTXt`, `eXIf`, `tIME`, `gAMA`, `iCCP`, nor any other chunk outside the PNG pixel and colour chunks.
 
