@@ -604,7 +604,7 @@ class ArtifactTest(unittest.TestCase):
         self.assertTrue(matches("share-screen", "share_scene=city.park", "time-of-day-story-map-park"))
         self.assertTrue(matches("share-screen", "share_scene=default.city", "time-of-day-story-map"))
         self.assertFalse(matches("share-screen", "share_scene=city", "time-of-day-story-map-forest"))
-        self.assertFalse(matches("share-screen", "share_style=night", "night-story-map-city"))
+        self.assertFalse(matches("share-screen", "share_background=map", "sunset-story-map-city"))
         self.assertFalse(matches("today", "share_style=night", "night-story-map"))
 
         base = "share-image_typical-day_loaded_en_fs100_1080x1920_light_at-run"
