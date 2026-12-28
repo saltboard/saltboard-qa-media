@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Bartłomiej Krukowski and the Saltboard contributors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Unit tests of publish_evidence.py. Every fixture is synthetic: tiny PNGs, a throwaway git repository for the
+"""Unit tests of publish_evidence.py. Every fixture is synthetic: tiny WebP images, a throwaway git repository for the
 source commits and a fake REST API that records the calls."""
 
 from __future__ import annotations

@@ -100,11 +100,11 @@ IMAGE = re.compile(
     rf"(?=.{{1,{MAX_IMAGE_NAME_LENGTH}}}\Z)(?:set(?P<set>[1-9])_)?(?P<screen>{_WORD})_(?P<data_set>{_WORD})_(?P<state>{_WORD})"
     r"_(?P<language>[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})*)_fs(?P<font>[0-9]{2,3})"
     r"_(?P<width>[0-9]{3,4})x(?P<height>[0-9]{3,4})_(?P<theme>light|dark)"
-    rf"(?:_at-(?P<scroll>{_WORD}))?\.(?P<format>webp|png)"
+    rf"(?:_at-(?P<scroll>{_WORD}))?\.webp"
 )
 # The image name grammar in words, for messages; `set<n>_` names the set of settings in a run of several,
 # `_at-<position>` a scroll position other than the top, or the share choices of a share image.
-IMAGE_GRAMMAR = ("[set<n>_]<screen>_<data set>_<state>_<language>_fs<font>_<W>x<H>_<theme>[_at-<position>].webp or .png "
+IMAGE_GRAMMAR = ("[set<n>_]<screen>_<data set>_<state>_<language>_fs<font>_<W>x<H>_<theme>[_at-<position>].webp "
                  f"(at most {MAX_IMAGE_NAME_LENGTH} characters)")
 PULL_NUMBER = re.compile(r"[1-9][0-9]{0,5}")
 FULL_SHA = re.compile(r"[0-9a-f]{40}")
@@ -116,16 +116,6 @@ _URL_CHAR = r"[^\s<>()\[\]`\"']"
 LINK = re.compile(
     rf"(?i)\b[a-z][a-z0-9+.-]*://{_URL_CHAR}*|(?<![\w:/])//{_URL_CHAR}+|\bwww\.{_URL_CHAR}+"
 )
-
-PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
-# Chunks that describe the file rather than its pixels: refused by name.
-METADATA_CHUNKS = {b"tEXt", b"iTXt", b"zTXt", b"eXIf", b"tIME", b"gAMA", b"iCCP"}
-# Every chunk an evidence PNG may hold; anything else (private chunks included) is refused.
-ALLOWED_CHUNKS = {b"IHDR", b"PLTE", b"IDAT", b"IEND", b"tRNS", b"sRGB", b"sBIT", b"cHRM", b"bKGD", b"pHYs", b"cICP"}
-# Bit depths per colour type, and channels per pixel.
-BIT_DEPTHS = {0: (1, 2, 4, 8, 16), 2: (8, 16), 3: (1, 2, 4, 8), 4: (8, 16), 6: (8, 16)}
-CHANNELS = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}
-ADAM7 = ((0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2))
 
 
 class CheckError(Exception):
@@ -169,109 +159,6 @@ class Report:
                     print(f"{level}: {message}", file=out)
 
 
-# PNG
-
-
-def check_png(data: bytes) -> list[str]:
-    """Problems of one PNG: signature, chunk structure and CRCs, allowed chunks only, and pixel data that decodes."""
-    if not data.startswith(PNG_SIGNATURE):
-        return ["no PNG signature"]
-    offset = len(PNG_SIGNATURE)
-    header = None
-    idat: list[bytes] = []
-    seen: list[bytes] = []
-    has_plte = False
-    while True:
-        if len(data) - offset < 12:
-            return ["the file ends inside a chunk or before IEND"]
-        length, kind = struct.unpack(">I4s", data[offset:offset + 8])
-        end = offset + 12 + length
-        if length > 2**31 - 1 or end > len(data):
-            return ["a chunk runs past the end of the file"]
-        if not all(65 <= c <= 90 or 97 <= c <= 122 for c in kind):
-            return ["a chunk name is not four ASCII letters"]
-        name = kind.decode("ascii")
-        (crc,) = struct.unpack(">I", data[end - 4:end])
-        if zlib.crc32(data[offset + 4:end - 4]) != crc:
-            return [f"wrong CRC in {name}"]
-        body = data[offset + 8:end - 4]
-        if not seen and kind != b"IHDR":
-            return ["the first chunk is not IHDR"]
-        if kind in METADATA_CHUNKS:
-            return [f"metadata chunk {name} (strip tEXt, iTXt, zTXt, eXIf, tIME, gAMA and iCCP)"]
-        if kind not in ALLOWED_CHUNKS:
-            return [f"chunk {name} is not allowed (allowed: {', '.join(sorted(c.decode() for c in ALLOWED_CHUNKS))})"]
-        if kind in (b"IHDR", b"PLTE") and kind in seen:
-            return [f"more than one {name}"]
-        if kind == b"IDAT":
-            if idat and seen[-1] != b"IDAT":
-                return ["IDAT chunks are not consecutive"]
-            idat.append(body)
-        elif kind == b"IHDR":
-            if length != 13:
-                return ["IHDR has the wrong length"]
-            header = struct.unpack(">IIBBBBB", body)
-        elif kind == b"PLTE":
-            if idat:
-                return ["PLTE after IDAT"]
-            has_plte = True
-        seen.append(kind)
-        offset = end
-        if kind == b"IEND":
-            if length != 0:
-                return ["IEND is not empty"]
-            if offset != len(data):
-                return ["data after IEND"]
-            break
-    if not idat:
-        return ["no IDAT chunk"]
-    width, height, depth, colour, compression, filtering, interlace = header
-    if not (1 <= width <= 2**31 - 1 and 1 <= height <= 2**31 - 1):
-        return ["width or height is zero or too large"]
-    if colour not in BIT_DEPTHS or depth not in BIT_DEPTHS[colour]:
-        return [f"invalid colour type {colour} with bit depth {depth}"]
-    if compression != 0 or filtering != 0 or interlace not in (0, 1):
-        return ["unknown compression, filter or interlace method"]
-    if colour == 3 and not has_plte:
-        return ["a palette image without PLTE"]
-    if colour in (0, 4) and has_plte:
-        return ["PLTE in a greyscale image"]
-    return _check_pixels(b"".join(idat), width, height, depth, colour, interlace)
-
-
-def _check_pixels(compressed: bytes, width: int, height: int, depth: int, colour: int, interlace: int) -> list[str]:
-    """Decompresses the image data, bounded by its expected size, and checks every row's filter type."""
-    bits = CHANNELS[colour] * depth
-    passes = []
-    if interlace:
-        for x0, y0, dx, dy in ADAM7:
-            pass_width = (width - x0 + dx - 1) // dx if width > x0 else 0
-            pass_height = (height - y0 + dy - 1) // dy if height > y0 else 0
-            if pass_width and pass_height:
-                passes.append((pass_width, pass_height))
-    else:
-        passes.append((width, height))
-    rows = [(1 + (w * bits + 7) // 8, h) for w, h in passes]
-    expected = sum(row * h for row, h in rows)
-    if expected > MAX_DECODED_BYTES:
-        return [f"{width}x{height} px is too large to decode"]
-    decompressor = zlib.decompressobj()
-    try:
-        # At most one byte more than expected: a larger stream is refused without inflating it.
-        raw = decompressor.decompress(compressed, expected + 1)
-    except zlib.error:
-        return ["the image data does not decompress"]
-    if len(raw) != expected or decompressor.unconsumed_tail or not decompressor.eof or decompressor.unused_data:
-        return ["the image data does not match the size in IHDR"]
-    offset = 0
-    for row, h in rows:
-        for _ in range(h):
-            if raw[offset] > 4:
-                return ["unknown row filter type"]
-            offset += row
-    return []
-
-
 # WebP
 
 
@@ -308,10 +195,6 @@ def check_webp(data: bytes) -> list[str]:
     if max(width, height) > MAX_SIDE_PX or 4 * width * height > MAX_DECODED_BYTES:
         return [f"{width}x{height} px is too large"]
     return []
-
-
-# The check of each format, by the ending of the file name.
-CHECKS = {"webp": check_webp, "png": check_png}
 
 
 # Subfolder README.md
@@ -805,7 +688,7 @@ def _check_subfolder(
         if not file.regular or file.size > MAX_FILE_BYTES:
             continue
         data = file.read()
-        for problem in CHECKS[IMAGE.fullmatch(name)["format"]](data):
+        for problem in check_webp(data):
             report.error(f"{show(file.path)}: {problem}")
         if readme is None:
             continue
