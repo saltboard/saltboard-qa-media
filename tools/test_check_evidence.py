@@ -463,9 +463,9 @@ class EvidenceTest(unittest.TestCase):
     def test_size_budget(self):
         report = run(evidence(), github=FakeGitHub(size_kib=ce.BUDGET_WARN_KIB))
         self.assertEqual(report.errors, [])
-        self.assertIn("700 MiB", report.warnings[0])
+        self.assertIn("1536 MiB", report.warnings[0])
         full = FakeGitHub(size_kib=ce.BUDGET_FAIL_KIB)
-        self.assertIn("over the budget of 900 MiB", errors(run(evidence(), github=full)))
+        self.assertIn("over the budget of 2048 MiB", errors(run(evidence(), github=full)))
 
     def test_artifact(self):
         files = evidence()
