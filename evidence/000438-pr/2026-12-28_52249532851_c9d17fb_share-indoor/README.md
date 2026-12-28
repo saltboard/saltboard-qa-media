@@ -5,6 +5,7 @@
 - **Why this commit:** the `ref` input `c9d17fbd08f12ace920b4dbf72f9190c36b70932`
 - **Render workflow:** `saltboard/saltboard/.github/workflows/qa-render.yml@main`
 - **Run:** <https://github.com/saltboard/saltboard-qa-media/actions/runs/52249532851>
+- **Evidence pull request:** <https://github.com/saltboard/saltboard-qa-media/pull/294>
 - **Rendered on:** 2026-12-28 (UTC)
 
 ## Render settings
