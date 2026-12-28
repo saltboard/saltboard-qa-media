@@ -194,7 +194,7 @@ Images are PNG only, at the render's native size, without metadata, so identical
 ### Size budget
 
 Everything merged stays in the history, so the repository only grows. The structure check reads its size from
-the REST API: from **700 MiB** it warns, from **900 MiB** it refuses new evidence. That is the signal to start a
+the REST API: from **1536 MiB** it warns, from **2048 MiB** it refuses new evidence. That is the signal to start a
 new media repository.
 
 ## Licence

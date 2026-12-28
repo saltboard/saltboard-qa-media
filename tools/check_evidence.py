@@ -59,8 +59,8 @@ MAX_FILE_BYTES = 2 * 1024 * 1024
 MAX_PR_BYTES = 32 * 1024 * 1024
 MAX_README_BYTES = 64 * 1024
 # Repository size budget in KiB, as the REST API reports `size`.
-BUDGET_WARN_KIB = 700 * 1024
-BUDGET_FAIL_KIB = 900 * 1024
+BUDGET_WARN_KIB = 1536 * 1024
+BUDGET_FAIL_KIB = 2048 * 1024
 # Bounds of the render (QaRequest/QaSystemSettings in saltboard/saltboard): font scale in percent and the window in dp.
 FONT_PERCENT = range(85, 201)
 WINDOW_DP = range(240, 2401)
