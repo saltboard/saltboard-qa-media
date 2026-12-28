@@ -3,7 +3,7 @@
 
 """The one validator of the QA media repository: Python standard library only.
 
-It holds every rule for evidence (folder and file names, PNG structure and metadata, limits, provenance, the
+It holds every rule for evidence (folder and file names, image structure and metadata, limits, provenance, the
 repository size budget) and is used by the required check ("Evidence structure" in `.github/workflows/checks.yml`)
 and by the job that publishes evidence, so the rules exist once. Commands:
 
@@ -23,7 +23,7 @@ and by the job that publishes evidence, so the rules exist once. Commands:
   at a commit on the history of `--base`.
 - `workflows [--root DIR]`: fails when a workflow or action of the repository uses an Actions cache.
 
-`pull-request` and `directory` take `--artifact RUN_ID=PATH` (repeatable): the PNG artifact of that run, as the zip
+`pull-request` and `directory` take `--artifact RUN_ID=PATH` (repeatable): the image artifact of that run, as the zip
 the REST API serves or as an extracted directory. With it, the SHA-256 list in the subfolder's `README.md` must
 equal the artifact; without it, only the files in the folder are checked against the list, unless
 `--require-artifacts` makes a missing artifact an error.
@@ -64,17 +64,19 @@ BUDGET_FAIL_KIB = 2048 * 1024
 # Bounds of the render (QaRequest/QaSystemSettings in saltboard/saltboard): font scale in percent and the window in dp.
 FONT_PERCENT = range(85, 201)
 WINDOW_DP = range(240, 2401)
+# The longest side of an image in px: the largest window at the highest density (xxxhdpi, 4 px per dp).
+MAX_SIDE_PX = 4 * WINDOW_DP[-1]
 # The longest description part of a subfolder name.
 MAX_DESCRIPTION_LENGTH = 64
 # The most files an artifact may hold (the render's own limit, MAX_CASES in QaRequest.kt).
 MAX_ARTIFACT_FILES = 200
-# Images larger than this when decoded are refused before decompression.
+# Images larger than this when decoded are refused.
 MAX_DECODED_BYTES = 256 * 1024 * 1024
 # The largest artifact zip that is downloaded: the evidence of one run never exceeds MAX_PR_BYTES, plus room for the
 # zip's own headers.
 MAX_ARTIFACT_BYTES = MAX_PR_BYTES + 1024 * 1024
 
-# The workflow whose runs render and publish evidence, and the name of the PNG artifact of run <id>: the render
+# The workflow whose runs render and publish evidence, and the name of the image artifact of run <id>: the render
 # workflow uploads it under the name the publish workflow passes in.
 PUBLISH_WORKFLOW = ".github/workflows/publish-evidence.yml"
 ARTIFACT_PREFIX = "qa-screenshots-"
@@ -98,11 +100,11 @@ IMAGE = re.compile(
     rf"(?=.{{1,{MAX_IMAGE_NAME_LENGTH}}}\Z)(?:set(?P<set>[1-9])_)?(?P<screen>{_WORD})_(?P<data_set>{_WORD})_(?P<state>{_WORD})"
     r"_(?P<language>[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})*)_fs(?P<font>[0-9]{2,3})"
     r"_(?P<width>[0-9]{3,4})x(?P<height>[0-9]{3,4})_(?P<theme>light|dark)"
-    rf"(?:_at-(?P<scroll>{_WORD}))?\.png"
+    rf"(?:_at-(?P<scroll>{_WORD}))?\.(?P<format>webp|png)"
 )
 # The image name grammar in words, for messages; `set<n>_` names the set of settings in a run of several,
 # `_at-<position>` a scroll position other than the top, or the share choices of a share image.
-IMAGE_GRAMMAR = ("[set<n>_]<screen>_<data set>_<state>_<language>_fs<font>_<W>x<H>_<theme>[_at-<position>].png "
+IMAGE_GRAMMAR = ("[set<n>_]<screen>_<data set>_<state>_<language>_fs<font>_<W>x<H>_<theme>[_at-<position>].webp or .png "
                  f"(at most {MAX_IMAGE_NAME_LENGTH} characters)")
 PULL_NUMBER = re.compile(r"[1-9][0-9]{0,5}")
 FULL_SHA = re.compile(r"[0-9a-f]{40}")
@@ -268,6 +270,48 @@ def _check_pixels(compressed: bytes, width: int, height: int, depth: int, colour
                 return ["unknown row filter type"]
             offset += row
     return []
+
+
+# WebP
+
+
+def check_webp(data: bytes) -> list[str]:
+    """Problems of one WebP: only the plain container of one still lossless image is allowed, a RIFF header and a single
+    `VP8L` chunk. Metadata (EXIF, XMP, a colour profile), animation and lossy images need other chunks. The pixels are
+    not decoded, because the standard library cannot: the render reads every image back before it uploads it, and
+    the review looks at it."""
+    if len(data) < 12 or data[:4] != b"RIFF" or data[8:12] != b"WEBP":
+        return ["no WebP signature"]
+    if struct.unpack("<I", data[4:8])[0] != len(data) - 8:
+        return ["the size in the RIFF header is not the size of the file"]
+    kind = data[12:16]
+    if kind != b"VP8L":
+        return [f"the first chunk is {show(kind.decode('latin-1'))}, not VP8L: only a still lossless image without metadata "
+                "is allowed"]
+    if len(data) < 20:
+        return ["the file ends inside a chunk"]
+    (length,) = struct.unpack("<I", data[16:20])
+    end = 20 + length + length % 2
+    if end > len(data):
+        return ["a chunk runs past the end of the file"]
+    if end < len(data):
+        return ["data after the VP8L chunk"]
+    if length % 2 and data[-1] != 0:
+        return ["the padding is not zero"]
+    if length < 6 or data[20] != 0x2F:
+        return ["no lossless image data"]
+    # 14 bits each for width - 1 and height - 1, one for the use of alpha and three for the version.
+    (bits,) = struct.unpack("<I", data[21:25])
+    width, height, version = (bits & 0x3FFF) + 1, (bits >> 14 & 0x3FFF) + 1, bits >> 29
+    if version != 0:
+        return [f"unknown version {version} of the lossless format"]
+    if max(width, height) > MAX_SIDE_PX or 4 * width * height > MAX_DECODED_BYTES:
+        return [f"{width}x{height} px is too large"]
+    return []
+
+
+# The check of each format, by the ending of the file name.
+CHECKS = {"webp": check_webp, "png": check_png}
 
 
 # Subfolder README.md
@@ -600,7 +644,7 @@ def check_evidence(
     require_artifacts: bool = False,
     today: datetime.date | None = None,
 ) -> Report:
-    """Validates added evidence against the paths already on `main`: structure, names, PNGs, limits, provenance,
+    """Validates added evidence against the paths already on `main`: structure, names, images, limits, provenance,
     the type of each number in the source repository and the repository size budget."""
     report = Report()
     artifacts = artifacts or {}
@@ -669,7 +713,7 @@ def check_evidence(
         if len(paths) > 1:
             report.error(f"run {run_id} has more than one subfolder: {', '.join(sorted(paths))}")
 
-    # Files, limits, PNGs and provenance per subfolder.
+    # Files, limits, images and provenance per subfolder.
     total = sum(file.size for file in added)
     if total > MAX_PR_BYTES:
         report.error(f"the evidence adds {total} bytes; at most {MAX_PR_BYTES} per pull request")
@@ -727,7 +771,7 @@ def _check_subfolder(
         elif IMAGE.fullmatch(name):
             images[name] = file
         else:
-            report.error(f"{show(file.path)}: only {README} and PNGs named {IMAGE_GRAMMAR}")
+            report.error(f"{show(file.path)}: only {README} and images named {IMAGE_GRAMMAR}")
     if readme is None:
         report.error(f"{show(sub.path)} has no {README}")
     if not images:
@@ -761,7 +805,7 @@ def _check_subfolder(
         if not file.regular or file.size > MAX_FILE_BYTES:
             continue
         data = file.read()
-        for problem in check_png(data):
+        for problem in CHECKS[IMAGE.fullmatch(name)["format"]](data):
             report.error(f"{show(file.path)}: {problem}")
         if readme is None:
             continue

@@ -1,6 +1,6 @@
 <!--
 Title = squash-commit message, in Conventional Commits form: type(scope)!: description,
-e.g. "ci: check the order of PNG chunks", "docs: describe the removal procedure".
+e.g. "ci: check the size of WebP images", "docs: describe the removal procedure".
 Issues live in saltboard/saltboard: write "Part of saltboard/saltboard#<n>", never a closing keyword.
 Never a link to an AI agent session (such as claude.ai/code/session_…), here or in commit messages.
 

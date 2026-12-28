@@ -27,7 +27,7 @@ evidence/
   000182-pr/
     2026-12-13_49100000001_5b7a7c0_today-en-ar/
       README.md
-      today_typical-day_loaded_ar_fs200_360x800_dark.png
+      today_typical-day_loaded_ar_fs200_360x800_dark.webp
     2026-12-13_49100000002_5b7a7c0_settings-cjk-ar-id/
       README.md
       …
@@ -46,14 +46,14 @@ evidence/
   date, the GitHub Actions run id (unique, so subfolders never collide; it also gives the link to the run), the
   first 7 characters of the rendered commit, and a short description in lowercase `a-z0-9` words joined by
   hyphens.
-- **Images** named by the render job: `<screen>_<data set>_<state>_<language>_fs<font>_<W>x<H>_<theme>.png`, and
-  `…_<theme>_at-<position>.png` for a scroll position other than the top (`_at-weight`, `_at-end`, `_at-1800dp`).
+- **Images** named by the render job: `<screen>_<data set>_<state>_<language>_fs<font>_<W>x<H>_<theme>.webp`, and
+  `…_<theme>_at-<position>.webp` for a scroll position other than the top (`_at-weight`, `_at-end`, `_at-1800dp`).
   The share choices of `share-image` and `share-screen` stand there too, before a scroll position, and a
   `share-image` has the image's own size in px as `<W>x<H>`
-  (`share-image_typical-day_loaded_en_fs100_1080x1920_light_at-run-night-story-map.png`).
+  (`share-image_typical-day_loaded_en_fs100_1080x1920_light_at-run-night-story-map.webp`).
   A set of settings renders one screen, data set and state; the other parts vary. A run can render several sets
   ([AGENTS.md](AGENTS.md#several-sets-in-one-run)); then every name starts with the number of its set
-  (`set2_week_typical-day_loaded_en_fs100_411x914_light.png`), so names stay unique and sort by set, also when two sets
+  (`set2_week_typical-day_loaded_en_fs100_411x914_light.webp`), so names stay unique and sort by set, also when two sets
   differ only in settings that a name does not show.
 - **`README.md`** in every subfolder, written by the publish workflow. It records what the file names do not, with
   full URLs (GitHub does not link `owner/repo#n` references in files): the pull request or issue, the rendered
@@ -63,7 +63,7 @@ evidence/
   ```markdown
   | File | SHA-256 |
   |---|---|
-  | `today_typical-day_loaded_ar_fs200_360x800_dark.png` | `<64 hex digits>` |
+  | `today_typical-day_loaded_ar_fs200_360x800_dark.webp` | `<64 hex digits>` |
   ```
 
   Every image in the subfolder must be in that table with the same hash: reviewers may delete images from an
@@ -80,7 +80,7 @@ The workflow [**Publish evidence**](.github/workflows/publish-evidence.yml) brin
    ([AGENTS.md](AGENTS.md#running-publish-evidence)). Its job **Resolve** validates the inputs, resolves the commit
    to render to a full SHA of `saltboard/saltboard`, plans the subfolder and finds the
    [dependency store](#dependency-store). **Render** renders that commit
-   through the callable render workflow of `saltboard/saltboard`, without any token, and uploads the PNGs as an
+   through the callable render workflow of `saltboard/saltboard`, without any token, and uploads the images as an
    artifact of the run, kept 30 days. **Publish** never runs any of the rendered code: it takes only that artifact,
    checks it, writes the subfolder with its `README.md` and validates everything with the same validator as the
    checks before it pushes anything. A run is never re-run: its run id names the subfolder, so a new run is
@@ -158,9 +158,7 @@ fails with "expired".
 
 - an **evidence pull request** only adds files in new subfolders in `evidence/`. The check validates the
   folder and file names, one number folder per number and its type in `saltboard/saltboard`, one subfolder per
-  run, one `README.md` per subfolder and nothing else, each PNG (signature, chunk structure and CRCs, pixel data
-  that decodes, no metadata chunks such as `tEXt`, `iTXt`, `zTXt`, `eXIf`, `tIME`, `gAMA`, `iCCP`, nor any other
-  chunk outside the PNG pixel and colour chunks), the hashes in the subfolder's `README.md` and that its table
+  run, one `README.md` per subfolder and nothing else, each image ([Image format](#image-format)), the hashes in the subfolder's `README.md` and that its table
   equals the artifact of the run, the limits and the size budget. The check downloads that artifact only from a
   run of this repository's Publish evidence workflow started on `main`, at a commit of `main`; artifacts are kept
   30 days, so an evidence pull request is merged within that time (the stale pull request cleanup closes it after
@@ -185,11 +183,25 @@ fails with "expired".
 Why 70 images: the run pushes each one with a REST call of its own, and GitHub
 [allows about 80 calls a minute that create content](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api);
 when it refuses an upload, for example because runs go side by side, the run waits a minute and tries again. 70 images
-render in a few minutes and one person can still review them set by set. 32 MiB holds 70 images of the size that nine
-in ten images stay under (about 450 KB). The limits only shape a run: the repository grows by the same images whether
+render in a few minutes and one person can still review them set by set. 32 MiB holds 70 images of about 450 KB, more than twice
+the size that nine in ten WebP images stay under. The limits only shape a run: the repository grows by the same images whether
 one run or seven bring them in.
 
-Images are PNG only, at the render's native size, without metadata, so identical renders are byte-identical.
+### Image format
+
+New evidence is **lossless WebP**, at the render's native size and without metadata: every pixel has exactly the colour
+the app drew, so colours and contrast can be measured on it, and identical renders are byte-identical. The render
+encodes the images and reads each one back before it uploads it. **Older evidence is PNG and stays PNG**: evidence on
+`main` is never changed or converted, so links and hashes stay valid.
+
+The check goes by the ending of the file name:
+
+- **`.webp`**: one still lossless image and nothing else, a RIFF header and a single `VP8L` chunk with the right sizes, at
+  most 9,600 px on a side. Metadata (EXIF, XMP, a colour profile), animation and lossy images need other chunks and are
+  refused. The pixels are not decoded, because Python's standard library cannot: the comparison in the render and the
+  review cover them.
+- **`.png`**: signature, chunk structure and CRCs, pixel data that decodes, no metadata chunks such as `tEXt`, `iTXt`,
+  `zTXt`, `eXIf`, `tIME`, `gAMA`, `iCCP`, nor any other chunk outside the PNG pixel and colour chunks.
 
 ### Size budget
 

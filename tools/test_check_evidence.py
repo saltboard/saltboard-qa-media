@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Bartłomiej Krukowski and the Saltboard contributors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Unit tests of check_evidence.py. Every fixture is synthetic and generated here: tiny PNGs built with zlib, file
+"""Unit tests of check_evidence.py. Every fixture is synthetic and generated here: tiny WebP images and PNGs, file
 names and folder names following the formats, and a fake REST API (plus one local HTTP server for the client)."""
 
 from __future__ import annotations
@@ -32,8 +32,8 @@ ROOT = ce.EVIDENCE_ROOT
 TOP = "000182-pr"
 SUB = f"2026-12-13_{RUN_ID}_5b7a7c0_today-en-ar"
 IMAGE_NAMES = [
-    "today_typical-day_loaded_ar_fs200_360x800_dark.png",
-    "today_typical-day_loaded_en_fs100_360x800_light.png",
+    "today_typical-day_loaded_ar_fs200_360x800_dark.webp",
+    "today_typical-day_loaded_en_fs100_360x800_light.webp",
 ]
 
 
@@ -75,6 +75,20 @@ def png(
             + chunk(b"IEND", b""))
 
 
+# The bitstream of a real lossless image of 3x2 px, without its header.
+WEBP_PIXELS = bytes.fromhex("0f7001bf8d2093b6693bff8af7cc7fb01f5e7010d1ff08")
+
+
+def webp(width: int = 3, height: int = 2, seed: int = 0, version: int = 0, kind: bytes = b"VP8L",
+         signature: bytes = b"\x2f", body: bytes | None = None, after: bytes = b"") -> bytes:
+    """A WebP of one chunk. A `seed` other than 0 makes the content differ; the validator does not decode it."""
+    if body is None:
+        body = signature + struct.pack("<I", width - 1 | height - 1 << 14 | version << 29) + WEBP_PIXELS
+        body += bytes([seed]) if seed else b""
+    chunks = kind + struct.pack("<I", len(body)) + body + b"\0" * (len(body) % 2) + after
+    return b"RIFF" + struct.pack("<I", 4 + len(chunks)) + b"WEBP" + chunks
+
+
 def readme(hashes: dict[str, str], kind: str = "pull", number: int = 182, sha: str = SHA, run_id: str = RUN_ID,
            extra: str = "") -> bytes:
     rows = "\n".join(f"| `{name}` | `{digest}` |" for name, digest in hashes.items())
@@ -92,7 +106,7 @@ def added(path: str, data: bytes, regular: bool = True, size: int | None = None)
 def evidence(names=None, top=TOP, sub=SUB, seed=0, readme_bytes=None, **readme_args) -> list[ce.AddedFile]:
     """A complete subfolder: the images and a README.md that lists them."""
     names = IMAGE_NAMES if names is None else names
-    images = {name: png(seed=seed + i) for i, name in enumerate(names)}
+    images = {name: webp(seed=seed + i) for i, name in enumerate(names)}
     table = {name: hashlib.sha256(data).hexdigest() for name, data in images.items()}
     files = [added(f"{ROOT}/{top}/{sub}/{name}", data) for name, data in images.items()]
     files.append(added(f"{ROOT}/{top}/{sub}/README.md", readme_bytes or readme(table, **readme_args)))
@@ -240,49 +254,85 @@ class PngTest(unittest.TestCase):
         self.assertEqual(sizes, [5])
 
 
+class WebpTest(unittest.TestCase):
+    def test_valid_images(self):
+        # What the render's encoder (libwebp) writes for the image of WEBP_PIXELS.
+        encoded = bytes.fromhex("5249464628000000574542505650384c1c0000002f024000000f7001bf8d2093b6693bff8af7cc7fb01f5e7010"
+                                "d1ff08")
+        self.assertEqual(webp(), encoded)
+        for image in (encoded, webp(seed=1), webp(width=1080, height=2400), webp(width=ce.MAX_SIDE_PX, height=1)):
+            self.assertEqual(ce.check_webp(image), [])
+
+    def test_broken_or_other_containers(self):
+        good = webp()
+        extended = b"VP8X" + struct.pack("<I", 10) + bytes(10)
+        for message, data in {
+            "no WebP signature": png(),
+            "the size in the RIFF header": good + b"\0",
+            "the size in the RIFF header is not": good[:-2],
+            "not VP8L": webp(kind=b"VP8 "),  # lossy
+            '"VP8X", not VP8L': b"RIFF" + struct.pack("<I", len(good) + 10) + b"WEBP" + extended + good[12:],
+            "data after the VP8L chunk": webp(after=b"EXIF" + struct.pack("<I", 2) + b"me"),
+            "no lossless image data": webp(signature=b"\x2e"),
+            "no lossless image data ": webp(body=b"\x2f\0\0\0\0"),
+            "unknown version 1": webp(version=1),
+            "too large": webp(width=ce.MAX_SIDE_PX + 1),
+            "is too large": webp(width=ce.MAX_SIDE_PX, height=ce.MAX_SIDE_PX),
+            "the padding is not zero": webp(seed=1)[:-1] + b"\1",
+            "runs past the end": good[:16] + struct.pack("<I", 1000) + good[20:],
+            "ends inside a chunk": b"RIFF" + struct.pack("<I", 8) + b"WEBPVP8L",
+        }.items():
+            with self.subTest(message):
+                problems = ce.check_webp(data)
+                self.assertEqual(len(problems), 1)
+                self.assertIn(message.strip(), problems[0])
+        for size in range(12):
+            self.assertEqual(ce.check_webp(good[:size]), ["no WebP signature"])
+
+
 class NameTest(unittest.TestCase):
     def test_image_names(self):
         for name in (
-            "today_typical-day_loaded_ar_fs200_360x800_dark.png",
-            "metric-vo2-max_vo2max-older-than-60-days_429_ar_fs200_360x800_dark.png",
-            "week_typical-day_cold-start_zh-Hans_fs85_411x914_light.png",
-            "settings_empty-account_failed_pt-BR_fs115_2400x2400_light.png",
-            "login_typical-day_offline_en-XA_fs100_240x240_dark.png",
-            "week_typical-day_loaded_en_fs100_411x914_light_at-body-battery.png",
-            "settings_typical-day_loaded_en_fs100_411x914_dark_at-end.png",
-            "settings_typical-day_loaded_en_fs100_411x914_dark_at-1800dp.png",
-            "set2_week_typical-day_loaded_en_fs100_411x914_light_at-weight.png",
+            "today_typical-day_loaded_ar_fs200_360x800_dark.webp",
+            "metric-vo2-max_vo2max-older-than-60-days_429_ar_fs200_360x800_dark.webp",
+            "week_typical-day_cold-start_zh-Hans_fs85_411x914_light.webp",
+            "settings_empty-account_failed_pt-BR_fs115_2400x2400_light.webp",
+            "login_typical-day_offline_en-XA_fs100_240x240_dark.webp",
+            "week_typical-day_loaded_en_fs100_411x914_light_at-body-battery.webp",
+            "settings_typical-day_loaded_en_fs100_411x914_dark_at-end.webp",
+            "settings_typical-day_loaded_en_fs100_411x914_dark_at-1800dp.webp",
+            "set2_week_typical-day_loaded_en_fs100_411x914_light_at-weight.webp",
         ):
             self.assertTrue(ce.IMAGE.fullmatch(name), name)
-        self.assertEqual(ce.IMAGE.fullmatch("week_typical-day_loaded_en_fs100_411x914_light_at-weight.png")["scroll"],
+        self.assertEqual(ce.IMAGE.fullmatch("week_typical-day_loaded_en_fs100_411x914_light_at-weight.webp")["scroll"],
                          "weight")
-        self.assertIsNone(ce.IMAGE.fullmatch("week_typical-day_loaded_en_fs100_411x914_light.png")["scroll"])
-        match = ce.IMAGE.fullmatch("set9_week_typical-day_loaded_en_fs100_411x914_light.png")
+        self.assertIsNone(ce.IMAGE.fullmatch("week_typical-day_loaded_en_fs100_411x914_light.webp")["scroll"])
+        match = ce.IMAGE.fullmatch("set9_week_typical-day_loaded_en_fs100_411x914_light.webp")
         self.assertEqual((match["set"], match["screen"], match["language"]), ("9", "week", "en"))
-        self.assertIsNone(ce.IMAGE.fullmatch("week_typical-day_loaded_en_fs100_411x914_light.png")["set"])
+        self.assertIsNone(ce.IMAGE.fullmatch("week_typical-day_loaded_en_fs100_411x914_light.webp")["set"])
         for name in (
             "today_typical-day_loaded_ar_fs200_360x800_dark.PNG",
-            "today_typical-day_loaded_ar_fs200_360x800_dim.png",
-            "today_typical-day_loaded_ar_200_360x800_dark.png",
-            "Today_typical-day_loaded_ar_fs200_360x800_dark.png",
-            "today_typical_day_loaded_ar_fs200_360x800_dark.png",
-            "today_typical-day_loaded_ar_fs200_360x800_dark.png.png",
+            "today_typical-day_loaded_ar_fs200_360x800_dim.webp",
+            "today_typical-day_loaded_ar_200_360x800_dark.webp",
+            "Today_typical-day_loaded_ar_fs200_360x800_dark.webp",
+            "today_typical_day_loaded_ar_fs200_360x800_dark.webp",
+            "today_typical-day_loaded_ar_fs200_360x800_dark.webp.webp",
             "today_typical-day_loaded_ar_fs200_360x800_dark.jpg",
-            "today_typical-day_loaded_ar_fs200_360X800_dark.png",
-            "today_typical-day_loaded_ar_fs２00_360x800_dark.png",
-            "week_typical-day_loaded_en_fs100_411x914_light_at-.png",
-            "week_typical-day_loaded_en_fs100_411x914_light_at-Weight.png",
-            "week_typical-day_loaded_en_fs100_411x914_light_weight.png",
-            "week_typical-day_loaded_en_fs100_411x914_light_at-body_battery.png",
-            "set0_week_typical-day_loaded_en_fs100_411x914_light.png",
-            "set10_week_typical-day_loaded_en_fs100_411x914_light.png",
-            "set1_set2_week_typical-day_loaded_en_fs100_411x914_light.png",
+            "today_typical-day_loaded_ar_fs200_360X800_dark.webp",
+            "today_typical-day_loaded_ar_fs２00_360x800_dark.webp",
+            "week_typical-day_loaded_en_fs100_411x914_light_at-.webp",
+            "week_typical-day_loaded_en_fs100_411x914_light_at-Weight.webp",
+            "week_typical-day_loaded_en_fs100_411x914_light_weight.webp",
+            "week_typical-day_loaded_en_fs100_411x914_light_at-body_battery.webp",
+            "set0_week_typical-day_loaded_en_fs100_411x914_light.webp",
+            "set10_week_typical-day_loaded_en_fs100_411x914_light.webp",
+            "set1_set2_week_typical-day_loaded_en_fs100_411x914_light.webp",
         ):
             self.assertFalse(ce.IMAGE.fullmatch(name), name)
         base = "today_typical-day_loaded_en_fs100_411x914_light_at-"
-        longest = base + "a" * (ce.MAX_IMAGE_NAME_LENGTH - len(base) - len(".png")) + ".png"
+        longest = base + "a" * (ce.MAX_IMAGE_NAME_LENGTH - len(base) - len(".webp")) + ".webp"
         self.assertTrue(ce.IMAGE.fullmatch(longest))
-        self.assertFalse(ce.IMAGE.fullmatch(longest.replace(".png", "a.png")))
+        self.assertFalse(ce.IMAGE.fullmatch(longest.replace(".webp", "a.webp")))
 
     def test_folder_names(self):
         for name in ("000182-pr", "000183-issue", "999999-pr"):
@@ -327,8 +377,8 @@ class ReadmeTest(unittest.TestCase):
         second = f"https://github.com/{SOURCE}/commit/{'b' * 40}"
         self.assertIn("exactly one commit", self.problems(readme(self.table, extra=second)))
         self.assertIn("does not link the run", self.problems(readme(self.table, run_id="49100000002")))
-        for outside in ("![x](https://tracker.example/p.png)", "https://github.com/example/app-other/x",
-                        "![x](HTTPS://tracker.example/p.png)", "<img src=//tracker.example/p.png>",
+        for outside in ("![x](https://tracker.example/p.webp)", "https://github.com/example/app-other/x",
+                        "![x](HTTPS://tracker.example/p.webp)", "<img src=//tracker.example/p.webp>",
                         "see www.tracker.example", "ftp://tracker.example/x",
                         "HTTPS://GITHUB.COM/example/app/pull/182"):
             self.assertIn("links outside", self.problems(readme(self.table, extra=outside)))
@@ -343,7 +393,7 @@ class ReadmeTest(unittest.TestCase):
         self.assertIn("no file table", self.problems(readme({})))
         self.assertIn("not an image file name", self.problems(readme({"notes.txt": "a" * 64})))
         self.assertIn("twice", self.problems(readme(self.table, extra=f"| `{IMAGE_NAMES[0]}` | `{'b' * 64}` |\n")))
-        many = {f"today_typical-day_loaded_en_fs{85 + i}_360x800_dark.png": "a" * 64 for i in range(71)}
+        many = {f"today_typical-day_loaded_en_fs{85 + i}_360x800_dark.webp": "a" * 64 for i in range(71)}
         self.assertIn("at most 70", self.problems(readme(many)))
 
 
@@ -360,7 +410,7 @@ class EvidenceTest(unittest.TestCase):
         self.assertEqual(run(files).errors, [])
 
     def test_layout(self):
-        image = png()
+        image = webp()
         cases = {
             "evidence files live in": [added(f"{ROOT}/{TOP}/{IMAGE_NAMES[0]}", image)],
             "evidence files live in ": [added(f"{ROOT}/{TOP}/{SUB}/x/{IMAGE_NAMES[0]}", image)],
@@ -400,16 +450,16 @@ class EvidenceTest(unittest.TestCase):
         base = f"{ROOT}/{TOP}/{SUB}"
         self.assertIn("has no README.md", errors(run(evidence()[:-1])))
         self.assertIn("has no images", errors(run(evidence()[-1:])))
-        self.assertIn("only README.md and PNGs", errors(run(evidence() + [added(f"{base}/notes.txt", b"x")])))
-        self.assertIn("only README.md and PNGs", errors(run(evidence() + [added(f"{base}/readme.md", b"x")])))
-        self.assertIn("not a plain file", errors(run(evidence() + [added(f"{base}/{IMAGE_NAMES[0][:-4]}x.png", b"",
+        self.assertIn("only README.md and images", errors(run(evidence() + [added(f"{base}/notes.txt", b"x")])))
+        self.assertIn("only README.md and images", errors(run(evidence() + [added(f"{base}/readme.md", b"x")])))
+        self.assertIn("not a plain file", errors(run(evidence() + [added(f"{base}/{IMAGE_NAMES[0][:-5]}x.webp", b"",
                                                                          regular=False)])))
 
     def test_limits(self):
         files = evidence()
-        files[0] = added(files[0].path, png(), size=ce.MAX_FILE_BYTES + 1)
+        files[0] = added(files[0].path, webp(), size=ce.MAX_FILE_BYTES + 1)
         self.assertIn("at most 2097152 per file", errors(run(files)))
-        names = [f"today_typical-day_loaded_en_fs{85 + i}_360x800_dark.png" for i in range(71)]
+        names = [f"today_typical-day_loaded_en_fs{85 + i}_360x800_dark.webp" for i in range(71)]
         self.assertIn(f'"{ROOT}/{TOP}/{SUB}" has 71 images; at most 70 per run', errors(run(evidence(names=names))))
         files = []
         for i in range(17):
@@ -420,17 +470,17 @@ class EvidenceTest(unittest.TestCase):
         self.assertIn("per pull request", errors(run(files)))
 
     def test_render_bounds_and_one_run(self):
-        names = ["today_typical-day_loaded_en_fs50_360x800_dark.png",
-                 "today_typical-day_loaded_en_fs100_100x800_dark.png"]
+        names = ["today_typical-day_loaded_en_fs50_360x800_dark.webp",
+                 "today_typical-day_loaded_en_fs100_100x800_dark.webp"]
         message = errors(run(evidence(names=names)))
         self.assertIn("fs50 is outside", message)
         self.assertIn("100x800 dp is outside", message)
-        names = [IMAGE_NAMES[0], "week_typical-day_loaded_en_fs100_360x800_dark.png"]
+        names = [IMAGE_NAMES[0], "week_typical-day_loaded_en_fs100_360x800_dark.webp"]
         self.assertIn("a run without sets has one screen, data set and state; the images mix 2",
                       errors(run(evidence(names=names))))
 
     def test_sets(self):
-        today, week = IMAGE_NAMES[0], "week_typical-day_loaded_en_fs100_360x800_dark.png"
+        today, week = IMAGE_NAMES[0], "week_typical-day_loaded_en_fs100_360x800_dark.webp"
         # Two sets may render the same screen: their settings are in README.md only.
         self.assertEqual(errors(run(evidence(names=[f"set1_{today}", f"set2_{week}", f"set3_{today}"]))), "")
         self.assertIn("set 2 has one screen, data set and state; the images mix 2",
@@ -439,17 +489,32 @@ class EvidenceTest(unittest.TestCase):
 
     def test_provenance(self):
         files = evidence()
-        files[0] = added(files[0].path, png(seed=99))
+        files[0] = added(files[0].path, webp(seed=99))
         self.assertIn("does not match its SHA-256", errors(run(files)))
-        extra = f"{ROOT}/{TOP}/{SUB}/today_typical-day_loaded_pl_fs100_360x800_dark.png"
-        self.assertIn("is not in the file table", errors(run(evidence() + [added(extra, png(seed=7))])))
+        extra = f"{ROOT}/{TOP}/{SUB}/today_typical-day_loaded_pl_fs100_360x800_dark.webp"
+        self.assertIn("is not in the file table", errors(run(evidence() + [added(extra, webp(seed=7))])))
         files = evidence()
-        files[0] = added(files[0].path, png(before_idat=(chunk(b"tEXt", b"Author\0me"),)))
-        self.assertIn("metadata chunk tEXt", errors(run(files)))
+        files[0] = added(files[0].path, webp(after=b"EXIF" + struct.pack("<I", 2) + b"me"))
+        self.assertIn("data after the VP8L chunk", errors(run(files)))
+
+    def test_both_formats_are_checked_by_the_ending(self):
+        names = {"webp": IMAGE_NAMES[0], "png": IMAGE_NAMES[1].replace(".webp", ".png")}
+        for images, message in (
+            ({"webp": webp(), "png": png()}, ""),
+            ({"webp": png(), "png": png()}, "no WebP signature"),
+            ({"webp": webp(), "png": webp()}, "no PNG signature"),
+            ({"webp": webp(), "png": png(before_idat=(chunk(b"tEXt", b"Author\0me"),))}, "metadata chunk tEXt"),
+        ):
+            files = [added(f"{ROOT}/{TOP}/{SUB}/{names[kind]}", data) for kind, data in images.items()]
+            table = {names[kind]: hashlib.sha256(data).hexdigest() for kind, data in images.items()}
+            files.append(added(f"{ROOT}/{TOP}/{SUB}/README.md", readme(table)))
+            with self.subTest(message):
+                self.assertEqual(message == "", run(files).ok)
+                self.assertIn(message, errors(run(files)))
 
     def test_deleted_images_are_fine(self):
         # A reviewer deleted one listed image from the PR: the rest is a subset of the table.
-        files = evidence(names=IMAGE_NAMES + ["today_typical-day_loaded_pl_fs100_360x800_dark.png"])
+        files = evidence(names=IMAGE_NAMES + ["today_typical-day_loaded_pl_fs100_360x800_dark.webp"])
         del files[2]
         self.assertEqual(run(files).errors, [])
 
@@ -469,7 +534,7 @@ class EvidenceTest(unittest.TestCase):
 
     def test_artifact(self):
         files = evidence()
-        images = {f.path.rsplit("/", 1)[1]: f.read() for f in files if f.path.endswith(".png")}
+        images = {f.path.rsplit("/", 1)[1]: f.read() for f in files if f.path.endswith(".webp")}
         with tempfile.TemporaryDirectory() as tmp:
             directory = pathlib.Path(tmp, "dir")
             directory.mkdir()
@@ -483,7 +548,7 @@ class EvidenceTest(unittest.TestCase):
                 report = run(files, artifacts={RUN_ID: artifact}, require_artifacts=True)
                 self.assertEqual(report.errors, [], artifact)
 
-            (directory / "today_typical-day_loaded_pl_fs100_360x800_dark.png").write_bytes(png(seed=3))
+            (directory / "today_typical-day_loaded_pl_fs100_360x800_dark.webp").write_bytes(webp(seed=3))
             self.assertIn("not listed: 1", errors(run(files, artifacts={RUN_ID: directory})))
 
             nested = pathlib.Path(tmp, "nested.zip")
@@ -508,13 +573,13 @@ class EvidenceTest(unittest.TestCase):
             crowded = pathlib.Path(tmp, "crowded.zip")
             with zipfile.ZipFile(crowded, "w") as z:
                 for i in range(ce.MAX_ARTIFACT_FILES + 1):
-                    z.writestr(f"{i}.png", b"")
+                    z.writestr(f"{i}.webp", b"")
             self.assertIn("more than 200 files", errors(run(files, artifacts={RUN_ID: crowded})))
             corrupt = pathlib.Path(tmp, "corrupt.zip")
             with zipfile.ZipFile(corrupt, "w") as z:
                 z.writestr(IMAGE_NAMES[0], images[IMAGE_NAMES[0]])
             data = bytearray(corrupt.read_bytes())
-            start = data.index(b"\x89PNG")
+            start = data.index(b"RIFF")
             data[start + 20] ^= 1
             corrupt.write_bytes(bytes(data))
             self.assertIn("cannot be read", errors(run(files, artifacts={RUN_ID: corrupt})))
@@ -546,7 +611,7 @@ class PullRequestTest(unittest.TestCase):
         self.assertEqual(ce.classify([new, removal]).kind, "mixed")
         self.assertEqual(len(ce.classify([self.change("M", f"{ROOT}/000180-pr/{SUB}/README.md")]).modified_evidence), 1)
         # Anything in evidence/ counts as evidence, so a malformed folder is validated, not waved through.
-        self.assertEqual(ce.classify([self.change("A", f"{ROOT}/182-pr/x.png")]).kind, "evidence")
+        self.assertEqual(ce.classify([self.change("A", f"{ROOT}/182-pr/x.webp")]).kind, "evidence")
         self.assertEqual(ce.classify([self.change("A", f"{ROOT}/README.md")]).kind, "evidence")
         # Outside evidence/ nothing is evidence, also a number folder at the repository root: alone it is a
         # repository PR, next to new evidence the PR is mixed.
@@ -641,7 +706,7 @@ class DirectoryTest(unittest.TestCase):
             self.assertEqual(check().errors, [])
             self.assertIn("already on main", errors(check({f"{ROOT}/{TOP}/{SUB}/README.md"})))
             folder = root / ROOT / TOP / SUB
-            (folder / "link.png").symlink_to(folder / IMAGE_NAMES[0])
+            (folder / "link.webp").symlink_to(folder / IMAGE_NAMES[0])
             self.assertIn("not a plain file", errors(check()))
             (root / TOP).mkdir()
             (root / TOP / "notes.txt").write_text("x")
@@ -1084,7 +1149,7 @@ class GitHistoryTest(unittest.TestCase):
 
         def unlisted():
             self.add_evidence(new)
-            self.write(f"{ROOT}/{TOP}/{self.SUB2}/today_typical-day_loaded_pl_fs100_360x800_dark.png", png(seed=9))
+            self.write(f"{ROOT}/{TOP}/{self.SUB2}/today_typical-day_loaded_pl_fs100_360x800_dark.webp", webp(seed=9))
 
         def type_change():
             (self.work / old / IMAGE_NAMES[0]).unlink()
@@ -1097,7 +1162,7 @@ class GitHistoryTest(unittest.TestCase):
             ("modified evidence", lambda: self.write(f"{old}/README.md", b"# Changed\n"), "changed in place"),
             ("type change", type_change, "changed in place"),
             ("file added to a subfolder on main",
-             lambda: self.write(f"{old}/today_typical-day_loaded_pl_fs100_360x800_dark.png", png(seed=9)),
+             lambda: self.write(f"{old}/today_typical-day_loaded_pl_fs100_360x800_dark.webp", webp(seed=9)),
              "already on main"),
             ("mixed", lambda: (self.add_evidence(new), self.write("tools/check.py", b"print(1)\n")),
              "evidence PRs and repository PRs are separate"),
