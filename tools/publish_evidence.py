@@ -97,7 +97,7 @@ MAX_SCROLL_POSITIONS = 10
 SHARE_CHOICES = {
     "share-image": ("share_sport", "share_parts", "share_name", "share_style", "share_format", "share_background",
                     "share_scene"),
-    "share-screen": ("share_parts", "share_name", "share_style", "share_format", "share_background"),
+    "share-screen": ("share_parts", "share_name", "share_style", "share_format", "share_background", "share_scene"),
 }
 # Why a commit was rendered: the `ref` input, or the default for the number's type and state.
 REASONS = ("ref", "head", "merge", "main")
