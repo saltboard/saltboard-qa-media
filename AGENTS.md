@@ -12,7 +12,8 @@ repository apply: [saltboard/saltboard `AGENTS.md`](https://github.com/saltboard
   job. Hand-added images are refused: an image must be listed with its SHA-256 in its subfolder's `README.md`,
   which the publish workflow writes from its own run's render.
 - **Only the folder structure** of [README.md](README.md#folder-structure): all evidence in `evidence/`, one
-  number folder per number, one subfolder per run, one `README.md` per subfolder, PNGs named by the render job.
+  number folder per number, one subfolder per run, one `README.md` per subfolder, images named by the render job:
+  lossless WebP, and PNG in older evidence ([README.md](README.md#image-format)).
   Evidence on `main` is never changed or renamed, only deleted by the removal procedure below.
 - Images keep the attribution line the screen shows ("Data from Garmin"); never crop it out.
 
@@ -170,7 +171,7 @@ pull requests left unmerged for 14 days are closed by the stale pull request cle
 ### Linking evidence
 
 Comments in `saltboard/saltboard` link only to files on `main` of this repository, after the merge, for example
-`https://github.com/saltboard/saltboard-qa-media/blob/main/evidence/000186-pr/<subfolder>/<file>.png`. Never link a
+`https://github.com/saltboard/saltboard-qa-media/blob/main/evidence/000186-pr/<subfolder>/<file>.webp`. Never link a
 branch.
 
 ## Removing evidence
@@ -198,7 +199,8 @@ and the tracking issue never quotes the data.
 - **The publish job never runs code of `saltboard/saltboard`.** Rendering runs in its own read-only job through
   the main repository's callable render workflow; the publish job uses only the validated inputs and its own
   run's artifact, which it treats as untrusted and validates with this repository's `tools/check_evidence.py`
-  before pushing anything.
+  before pushing anything. It uses no image library: WebP pixels are not decoded
+  ([README.md](README.md#image-format)), PNG pixels only by the validator's own code.
   Pushing is publishing: a closed pull request keeps its images reachable, so every check comes first.
 - **No Actions cache in any workflow** (no `actions/cache`, no `cache` on a setup action, `setup-gradle` only
   with `cache-disabled: true`): rendered code from a fork could poison it. The "No Actions cache" check enforces

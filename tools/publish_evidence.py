@@ -9,7 +9,7 @@ check_evidence.py, which this module uses. Commands:
   what `number` is, resolves the commit to render to a full SHA of the source repository and writes the plan of the
   run (folder, branch, title, settings, artifact name) to `GITHUB_OUTPUT`. It runs no code of the source repository:
   its branches and tags are read from a clone that holds commits only.
-- `prepare --work DIR`: downloads this run's artifact, checks every entry and writes the subfolder (the PNGs and its
+- `prepare --work DIR`: downloads this run's artifact, checks every entry and writes the subfolder (the images and its
   `README.md`) below `DIR/root`, the tree of `main` for the validator and the commit that tree belongs to.
 - `push --work DIR`: creates the evidence branch through the Git Data API (no checkout, no force), opens the pull
   request, adds its link to the subfolder's `README.md` and approves the `pull_request` run of the checks that the
@@ -716,7 +716,7 @@ def create_commit(github: ce.GitHub, media: str, message: str, tree: str, parent
 
 
 def read_artifact(path: pathlib.Path, plan: Plan) -> dict[str, bytes]:
-    """The PNGs of the run's artifact, which is untrusted: flat regular files within the size limits
+    """The images of the run's artifact, which is untrusted: flat regular files within the size limits
     (check_evidence.artifact_hashes), named by the file-name grammar with the number of a set of the plan (none in a
     run of one set) and that set's screen, data set, state, scroll positions and share choices, some for every set, at
     most MAX_IMAGES_PER_SUBFOLDER. The validator checks every image afterwards."""

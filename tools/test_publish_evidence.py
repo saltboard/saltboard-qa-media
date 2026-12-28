@@ -25,7 +25,7 @@ from unittest import mock
 
 import check_evidence as ce
 import publish_evidence as pe
-from test_check_evidence import MEDIA, SOURCE, png
+from test_check_evidence import MEDIA, SOURCE, webp
 
 SHA = "e89bdb3" + "0" * 33
 RUN_ID = "49100000042"
@@ -54,7 +54,7 @@ def inputs(**changes) -> dict[str, str]:
 
 def image_names(count: int = 2, screen: str = "activities") -> list[str]:
     languages = ["de", "pl", "fr", "en", "ar", "ja"]
-    return [f"{screen}_typical-day_loaded_{languages[i % 6]}_fs{100 + i}_411x914_light.png" for i in range(count)]
+    return [f"{screen}_typical-day_loaded_{languages[i % 6]}_fs{100 + i}_411x914_light.webp" for i in range(count)]
 
 
 def write_zip(path: pathlib.Path, files: dict[str, bytes]) -> pathlib.Path:
@@ -530,18 +530,18 @@ class ArtifactTest(unittest.TestCase):
             return pe.read_artifact(write_zip(pathlib.Path(tmp) / "a.zip", files), p or plan())
 
     def test_valid(self):
-        files = {name: png(seed=i) for i, name in enumerate(image_names(3))}
+        files = {name: webp(seed=i) for i, name in enumerate(image_names(3))}
         self.assertEqual(self.read(files), files)
 
     def test_refused(self):
         cases = [
             ({"notes.txt": b"x"}, "is not named"),
-            ({image_names(1, "today")[0]: png()}, "screen, data set and state"),
+            ({image_names(1, "today")[0]: webp()}, "screen, data set and state"),
             ({}, "no images"),
-            ({name: png(seed=i) for i, name in enumerate(
-                f"activities_typical-day_loaded_en_fs{85 + i}_411x914_light.png" for i in range(71))}, "71 images"),
-            ({"sub/" + image_names(1)[0]: png()}, "flat regular file"),
-            ({image_names(1)[0].replace(".png", "_at-weight.png"): png()}, "scroll position"),
+            ({name: webp(seed=i) for i, name in enumerate(
+                f"activities_typical-day_loaded_en_fs{85 + i}_411x914_light.webp" for i in range(71))}, "71 images"),
+            ({"sub/" + image_names(1)[0]: webp()}, "flat regular file"),
+            ({image_names(1)[0].replace(".webp", "_at-weight.webp"): webp()}, "scroll position"),
         ]
         for files, message in cases:
             with self.subTest(message=message), self.assertRaisesRegex(ce.CheckError, message):
@@ -550,19 +550,19 @@ class ArtifactTest(unittest.TestCase):
     def test_sets(self):
         p = plan(sets=SETS)
         name, week = image_names(1)[0], image_names(1, "week")[0]
-        files = {f"set1_{name}": png(seed=1), f"set2_{name}": png(seed=2), f"set3_{week}": png(seed=3)}
+        files = {f"set1_{name}": webp(seed=1), f"set2_{name}": webp(seed=2), f"set3_{week}": webp(seed=3)}
         self.assertEqual(self.read(files, p), files)
         for extra, message in ((f"set2_{week}", "screen, data set and state"), (f"set4_{name}", "of a set of this run"),
                                (name, "of a set of this run"), (f"set0_{name}", "is not named"),
-                               (f"set1_{name}".replace(".png", "_at-end.png"), "scroll position")):
+                               (f"set1_{name}".replace(".webp", "_at-end.webp"), "scroll position")):
             with self.subTest(extra=extra), self.assertRaisesRegex(ce.CheckError, message):
-                self.read({**files, extra: png()}, p)
+                self.read({**files, extra: webp()}, p)
         del files[f"set2_{name}"]
         with self.assertRaisesRegex(ce.CheckError, "no images of set 2"):
             self.read(files, p)
         # A run of one set names none.
         with self.assertRaisesRegex(ce.CheckError, "of a set of this run"):
-            self.read({f"set1_{name}": png()})
+            self.read({f"set1_{name}": webp()})
 
     def test_share_choices(self):
         def matches(screen, app_settings, name, scroll_to=""):
@@ -605,17 +605,17 @@ class ArtifactTest(unittest.TestCase):
 
         base = "share-image_typical-day_loaded_en_fs100_1080x1920_light_at-run"
         p = plan(sets=[{**SETTINGS, "screen": "share-image", "app_settings": "share_style=night.lagoon"}])
-        files = {f"{base}-{style}-story-map.png": png(seed=i) for i, style in enumerate(("night", "lagoon"))}
+        files = {f"{base}-{style}-story-map.webp": webp(seed=i) for i, style in enumerate(("night", "lagoon"))}
         self.assertEqual(self.read(files, p), files)
         with self.assertRaisesRegex(ce.CheckError, "share choice"):
-            self.read({f"{base}-sunset-story-map.png": png()}, p)
+            self.read({f"{base}-sunset-story-map.webp": webp()}, p)
         # Over-long names are refused before the share choices are matched.
         with self.assertRaisesRegex(ce.CheckError, "is not named"):
-            self.read({f"{base}{'-a' * 200}-night-story-map.png": png()}, p)
+            self.read({f"{base}{'-a' * 200}-night-story-map.webp": webp()}, p)
 
     def test_scroll_positions(self):
         base = "activities_typical-day_loaded_en_fs100_411x914_light"
-        files = {f"{base}.png": png(seed=1), f"{base}_at-weight.png": png(seed=2), f"{base}_at-1800dp.png": png(seed=3)}
+        files = {f"{base}.webp": webp(seed=1), f"{base}_at-weight.webp": webp(seed=2), f"{base}_at-1800dp.webp": webp(seed=3)}
         p = plan(sets=[{**SETTINGS, "scroll_to": "top weight 1800"}])
         self.assertEqual(self.read(files, p), files)
         # Without the top among the positions, an image at the top is not of this run.
@@ -630,7 +630,7 @@ class PushTest(unittest.TestCase):
         self.plan = plan()
         folder = self.work / "root" / "evidence" / self.plan.top / self.plan.subfolder
         folder.mkdir(parents=True)
-        self.images = {name: png(seed=i) for i, name in enumerate(image_names(2))}
+        self.images = {name: webp(seed=i) for i, name in enumerate(image_names(2))}
         for name, data in self.images.items():
             (folder / name).write_bytes(data)
         hashes = {name: hashlib.sha256(data).hexdigest() for name, data in self.images.items()}
@@ -814,7 +814,7 @@ class ApproveChecksTest(unittest.TestCase):
 
 class PrepareTest(unittest.TestCase):
     def test_prepare(self):
-        images = {name: png(seed=i) for i, name in enumerate(image_names(2))}
+        images = {name: webp(seed=i) for i, name in enumerate(image_names(2))}
 
         class Prepared(FakeGitHub):
             def publish_run(self, media, run_id):

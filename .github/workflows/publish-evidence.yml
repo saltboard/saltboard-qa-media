@@ -14,7 +14,7 @@ name: Publish evidence
 #   tools; the source repository's branches and tags are read from a clone that holds commits only. It also finds the
 #   dependency store for the render (README.md, "Dependency store") and checks which run it comes from.
 # - `render` (read-only, no secrets) calls the source repository's render workflow, which checks the commit again,
-#   runs its code (fork pull requests included) and uploads the PNGs as an artifact of this run. Before any of that
+#   runs its code (fork pull requests included) and uploads the images as an artifact of this run. Before any of that
 #   code runs, it takes the dependency store by its artifact id and digest; the rendered code cannot change it. It uses
 #   no Actions cache (`setup-gradle` with `cache-disabled: true`); the "No Actions cache" check cannot see into the
 #   called workflow, which is reviewed in the source repository.
