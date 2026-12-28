@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Bartłomiej Krukowski and the Saltboard contributors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Unit tests of check_evidence.py. Every fixture is synthetic and generated here: tiny WebP images and PNGs, file
+"""Unit tests of check_evidence.py. Every fixture is synthetic and generated here: tiny WebP images, file
 names and folder names following the formats, and a fake REST API (plus one local HTTP server for the client)."""
 
 from __future__ import annotations
@@ -17,7 +17,6 @@ import tempfile
 import threading
 import unittest
 import zipfile
-import zlib
 from typing import ClassVar
 from unittest import mock
 
@@ -35,46 +34,6 @@ IMAGE_NAMES = [
     "today_typical-day_loaded_ar_fs200_360x800_dark.webp",
     "today_typical-day_loaded_en_fs100_360x800_light.webp",
 ]
-
-
-def chunk(kind: bytes, body: bytes) -> bytes:
-    return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
-
-
-def png(
-    width: int = 2,
-    height: int = 2,
-    colour: int = 2,
-    depth: int = 8,
-    interlace: int = 0,
-    seed: int = 0,
-    before_idat: tuple[bytes, ...] = (),
-    raw: bytes | None = None,
-) -> bytes:
-    """A valid PNG with filter type 0 rows (or the given decompressed data) and optional extra chunks."""
-    if raw is None:
-        bits = ce.CHANNELS[colour] * depth
-        passes = []
-        if interlace:
-            for x0, y0, dx, dy in ce.ADAM7:
-                w = (width - x0 + dx - 1) // dx if width > x0 else 0
-                h = (height - y0 + dy - 1) // dy if height > y0 else 0
-                if w and h:
-                    passes.append((w, h))
-        else:
-            passes.append((width, height))
-        raw = b"".join(
-            (b"\0" + bytes((seed + y + x) % 256 for x in range((w * bits + 7) // 8))) for w, h in passes
-            for y in range(h)
-        )
-    header = struct.pack(">IIBBBBB", width, height, depth, colour, 0, 0, interlace)
-    extra = list(before_idat)
-    if colour == 3 and not any(c[4:8] == b"PLTE" for c in extra):
-        extra.append(chunk(b"PLTE", bytes(range(6))))
-    return (ce.PNG_SIGNATURE + chunk(b"IHDR", header) + b"".join(extra) + chunk(b"IDAT", zlib.compress(raw))
-            + chunk(b"IEND", b""))
-
-
 # The bitstream of a real lossless image of 3x2 px, without its header.
 WEBP_PIXELS = bytes.fromhex("0f7001bf8d2093b6693bff8af7cc7fb01f5e7010d1ff08")
 
@@ -145,115 +104,6 @@ def errors(report: ce.Report) -> str:
     return "\n".join(report.errors)
 
 
-class PngTest(unittest.TestCase):
-    def test_valid_images(self):
-        for image in (
-            png(),
-            png(colour=6),
-            png(colour=0, depth=1, width=9, height=3),
-            png(colour=0, depth=16),
-            png(colour=4),
-            png(colour=3, depth=4, width=5),
-            png(width=9, height=11, interlace=1),
-            png(width=1, height=1, interlace=1),
-            png(before_idat=(chunk(b"sRGB", b"\0"), chunk(b"sBIT", b"\x08\x08\x08"), chunk(b"pHYs", bytes(9)))),
-        ):
-            self.assertEqual(ce.check_png(image), [])
-
-    def test_metadata_chunks_are_refused(self):
-        for kind in (b"tEXt", b"iTXt", b"zTXt", b"eXIf", b"tIME", b"gAMA", b"iCCP"):
-            problems = ce.check_png(png(before_idat=(chunk(kind, b"x"),)))
-            self.assertEqual(len(problems), 1, kind)
-            self.assertIn(f"metadata chunk {kind.decode()}", problems[0])
-
-    def test_other_chunks_are_refused(self):
-        self.assertIn("prVt is not allowed", ce.check_png(png(before_idat=(chunk(b"prVt", b"secret"),)))[0])
-
-    def test_broken_structure(self):
-        good = png()
-        cases = {
-            "no PNG signature": b"GIF89a" + good[6:],
-            "wrong CRC in IHDR": good[:29] + bytes([good[29] ^ 1]) + good[30:],
-            "the first chunk is not IHDR": ce.PNG_SIGNATURE + chunk(b"sRGB", b"\0") + good[8:],
-            "ends inside a chunk": good[:-6],
-            "data after IEND": good + b"x",
-            "not four ASCII letters": good[:-12] + chunk(b"IE1D", b""),
-            "no IDAT": good[:33] + chunk(b"IEND", b""),
-            "IEND is not empty": good[:-12] + chunk(b"IEND", b"x"),
-            "more than one IHDR": good[:33] + good[8:33] + good[33:],
-            "IDAT chunks are not consecutive": good[:-12] + chunk(b"sRGB", b"\0") + chunk(b"IDAT", b"")
-            + chunk(b"IEND", b""),
-            "runs past the end": good[:8] + struct.pack(">I", 10**6) + good[12:],
-        }
-        for expected, data in cases.items():
-            problems = ce.check_png(data)
-            self.assertEqual(len(problems), 1, expected)
-            self.assertIn(expected, problems[0])
-
-    def test_header_values(self):
-        self.assertIn("invalid colour type", ce.check_png(png(colour=2, depth=4))[0])
-        self.assertIn("invalid colour type", ce.check_png(png(colour=5, depth=8, raw=b"\0"))[0])
-        self.assertIn("without PLTE", ce.check_png(png(colour=3).replace(chunk(b"PLTE", bytes(range(6))), b""))[0])
-        self.assertIn("PLTE in a greyscale", ce.check_png(png(colour=0, before_idat=(chunk(b"PLTE", bytes(3)),)))[0])
-        self.assertIn("zero", ce.check_png(png(width=0, raw=b"\0\0"))[0])
-        self.assertIn("too large", ce.check_png(png(width=100000, height=100000, raw=b"\0"))[0])
-
-    def test_pixel_data(self):
-        self.assertIn("does not match the size", ce.check_png(png(raw=b"\0" * 6))[0])
-        self.assertIn("does not match the size", ce.check_png(png(raw=b"\0" * 15))[0])
-        self.assertIn("unknown row filter type", ce.check_png(png(raw=b"\x05" + b"\0" * 13))[0])
-        broken = png()
-        start = broken.index(b"IDAT") + 4
-        length = struct.unpack(">I", broken[start - 8:start - 4])[0]
-        body = b"\xff" * length
-        broken = broken[:start - 8] + chunk(b"IDAT", body) + broken[start + length + 4:]
-        self.assertIn("does not decompress", ce.check_png(broken)[0])
-
-    def test_zlib_stream(self):
-        raw = b"\0" + bytes(6) + b"\0" + bytes(6)
-
-        def with_idat(body: bytes) -> bytes:
-            good = png()
-            start = good.index(b"IDAT") - 4
-            return good[:start] + chunk(b"IDAT", body) + chunk(b"IEND", b"")
-
-        self.assertEqual(ce.check_png(with_idat(zlib.compress(raw))), [])
-        # Data after the end of the zlib stream.
-        self.assertIn("does not match the size", ce.check_png(with_idat(zlib.compress(raw) + b"\0\0"))[0])
-        # A stream that holds the pixels but never ends.
-        compressor = zlib.compressobj()
-        unfinished = compressor.compress(raw) + compressor.flush(zlib.Z_SYNC_FLUSH)
-        self.assertIn("does not match the size", ce.check_png(with_idat(unfinished))[0])
-
-    def test_ihdr_length(self):
-        good = png()
-        header = good[16:29]
-        self.assertIn("IHDR has the wrong length",
-                      ce.check_png(ce.PNG_SIGNATURE + chunk(b"IHDR", header + b"\0") + good[33:])[0])
-
-    def test_decompression_is_bounded(self):
-        # 1x1 px that inflates to 50 MB: refused after expected + 1 bytes, which are all that is inflated.
-        sizes = []
-        real = zlib.decompressobj
-
-        class Spy:
-            def __init__(self):
-                self.inner = real()
-
-            def decompress(self, data, max_length=0):
-                out = self.inner.decompress(data, max_length)
-                sizes.append(len(out))
-                return out
-
-            def __getattr__(self, name):
-                return getattr(self.inner, name)
-
-        with mock.patch.object(ce.zlib, "decompressobj", Spy):
-            problems = ce.check_png(png(width=1, height=1, raw=bytes(50_000_000)))
-        self.assertIn("does not match the size", problems[0])
-        self.assertEqual(sizes, [5])
-
-
 class WebpTest(unittest.TestCase):
     def test_valid_images(self):
         # What the render's encoder (libwebp) writes for the image of WEBP_PIXELS.
@@ -267,7 +117,7 @@ class WebpTest(unittest.TestCase):
         good = webp()
         extended = b"VP8X" + struct.pack("<I", 10) + bytes(10)
         for message, data in {
-            "no WebP signature": png(),
+            "no WebP signature": b"\x89PNG\r\n\x1a\n" + bytes(20),
             "the size in the RIFF header": good + b"\0",
             "the size in the RIFF header is not": good[:-2],
             "not VP8L": webp(kind=b"VP8 "),  # lossy
@@ -311,7 +161,8 @@ class NameTest(unittest.TestCase):
         self.assertEqual((match["set"], match["screen"], match["language"]), ("9", "week", "en"))
         self.assertIsNone(ce.IMAGE.fullmatch("week_typical-day_loaded_en_fs100_411x914_light.webp")["set"])
         for name in (
-            "today_typical-day_loaded_ar_fs200_360x800_dark.PNG",
+            "today_typical-day_loaded_ar_fs200_360x800_dark.WEBP",
+            "today_typical-day_loaded_ar_fs200_360x800_dark.png",
             "today_typical-day_loaded_ar_fs200_360x800_dim.webp",
             "today_typical-day_loaded_ar_200_360x800_dark.webp",
             "Today_typical-day_loaded_ar_fs200_360x800_dark.webp",
@@ -497,20 +348,12 @@ class EvidenceTest(unittest.TestCase):
         files[0] = added(files[0].path, webp(after=b"EXIF" + struct.pack("<I", 2) + b"me"))
         self.assertIn("data after the VP8L chunk", errors(run(files)))
 
-    def test_both_formats_are_checked_by_the_ending(self):
-        names = {"webp": IMAGE_NAMES[0], "png": IMAGE_NAMES[1].replace(".webp", ".png")}
-        for images, message in (
-            ({"webp": webp(), "png": png()}, ""),
-            ({"webp": png(), "png": png()}, "no WebP signature"),
-            ({"webp": webp(), "png": webp()}, "no PNG signature"),
-            ({"webp": webp(), "png": png(before_idat=(chunk(b"tEXt", b"Author\0me"),))}, "metadata chunk tEXt"),
-        ):
-            files = [added(f"{ROOT}/{TOP}/{SUB}/{names[kind]}", data) for kind, data in images.items()]
-            table = {names[kind]: hashlib.sha256(data).hexdigest() for kind, data in images.items()}
-            files.append(added(f"{ROOT}/{TOP}/{SUB}/README.md", readme(table)))
-            with self.subTest(message):
-                self.assertEqual(message == "", run(files).ok)
-                self.assertIn(message, errors(run(files)))
+    def test_png_is_refused(self):
+        name = IMAGE_NAMES[0].replace(".webp", ".png")
+        self.assertIn("only README.md and images named", errors(run(evidence(names=[*IMAGE_NAMES, name]))))
+        # Older evidence on main is PNG: it does not stand in the way of new evidence.
+        old = f"{ROOT}/{TOP}/2026-12-12_49000000001_5b7a7c0_today-en-ar"
+        self.assertEqual(run(evidence(), base={f"{old}/{name}", f"{old}/README.md"}).errors, [])
 
     def test_deleted_images_are_fine(self):
         # A reviewer deleted one listed image from the PR: the rest is a subset of the table.
