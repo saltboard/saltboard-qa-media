@@ -10,6 +10,10 @@ endorsed by or sponsored by Garmin. Garmin and other Garmin marks are trademarks
 subsidiaries; the screenshots use these names only to say where data would come from ("Data from Garmin") and
 show no Garmin logo.
 
+**No real maps.** The maps in these images are stand-ins drawn by the QA screenshots job. They hold no data from
+OpenStreetMap, OpenMapTiles or OpenFreeMap, also where an image shows their credit as the app does over its real
+maps. The places and tracks are made up.
+
 What this repository is not:
 
 - not a place for real health data, real activities or anyone's own screenshots: everything shown is made up;
