@@ -80,7 +80,8 @@ REF = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._/-]{0,199}")
 PULL_HEAD_REF = re.compile(r"refs/pull/(?P<number>[1-9][0-9]{0,5})/head")
 LANGUAGE = re.compile(r"[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*")
 APP_SETTING = re.compile(r"[a-z][a-z0-9_]{0,63}=[A-Za-z0-9._-]{1,64}")
-SYSTEM_SETTING = re.compile(r"[a-z][a-z0-9_]{0,31}=[A-Za-z0-9.]{1,16}(?:,[A-Za-z0-9.]{1,16})*")
+SYSTEM_VALUE = r"[A-Za-z0-9.][A-Za-z0-9.-]{0,15}"
+SYSTEM_SETTING = re.compile(rf"[a-z][a-z0-9_]{{0,31}}={SYSTEM_VALUE}(?:,{SYSTEM_VALUE})*")
 RUN_ID = re.compile(r"[1-9][0-9]{0,19}")
 # `seed`: empty, `random` (resolved to a number here, so the plan, README.md and pull request record it) or a number.
 SEED = re.compile(r"random|[0-9]{1,9}")
@@ -150,10 +151,10 @@ def validate_settings(raw: dict[str, str]) -> tuple[dict[str, str], list[str]]:
         problems.append("app_settings: key=value items separated by commas or spaces; values of letters, digits, "
                         "'.', '_' and '-'")
     system = settings["system"]
-    if system and (not re.fullmatch(r"[A-Za-z0-9._=,; ]+", system)
+    if system and (not re.fullmatch(r"[A-Za-z0-9._=,; -]+", system)
                    or not all(SYSTEM_SETTING.fullmatch(item) for item in _items(system, "; "))):
-        problems.append("system: key=value items separated by spaces or ';', values of letters, digits and '.', "
-                        "lists joined by commas")
+        problems.append("system: key=value items separated by spaces or ';', values of letters, digits, '.' "
+                        "and '-', lists joined by commas")
     if settings["seed"] and not SEED.fullmatch(settings["seed"]):
         problems.append(f"seed: empty, 'random' or a number from 0 to {MAX_SEED}")
     values = settings["values"]
