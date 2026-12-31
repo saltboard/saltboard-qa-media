@@ -240,4 +240,5 @@ Before a repository pull request, run from the repository root:
 | Licence headers | `reuse lint` |
 
 The validator uses the Python standard library only; its fixtures are generated in the tests. Every new file
-gets the SPDX header (year 2026, no ranges) or is covered by `REUSE.toml`.
+gets the SPDX header or is covered by `REUSE.toml`. The year is the year the file is created (UTC), a single year
+and never a range, and it never changes when the file is edited, moved or copied.
